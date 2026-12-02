@@ -344,12 +344,26 @@ export function AssignmentDetailScreen() {
     } catch (error: any) {
       const errMsg = String(error?.message || error?.response?.data?.error || '');
       if (errMsg.includes('not assigned') || errMsg.includes('403')) {
-        Toast.show({
-          type: 'error',
-          text1: 'Order Cancelled',
-          text2: 'This order was cancelled or reassigned by admin.',
-        });
-        refetch();
+        const latestAssignment = await refetch().catch(() => undefined);
+        if (latestAssignment?.status === 'cancelled') {
+          Toast.show({
+            type: 'error',
+            text1: 'Order Cancelled',
+            text2: 'This order was cancelled by admin.',
+          });
+        } else if (latestAssignment) {
+          Toast.show({
+            type: 'info',
+            text1: 'Order status refreshed',
+            text2: 'The latest assignment details have been loaded.',
+          });
+        } else {
+          Toast.show({
+            type: 'info',
+            text1: 'Could not confirm order status',
+            text2: 'Refresh the order and try again.',
+          });
+        }
         return;
       }
       Toast.show({ type: 'error', text1: 'Action failed. Please try again.' });

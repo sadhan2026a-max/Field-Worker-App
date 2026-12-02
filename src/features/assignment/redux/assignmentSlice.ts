@@ -54,13 +54,21 @@ function upsertAssignment(state: AssignmentState, assignment: Assignment) {
     const incomingStatus = assignment.status;
 
     // ── RULE 1: If we locally already know this order is cancelled,
-    //   NEVER let any API response (pending/accepted/en_route etc.) revive it.
-    //   This prevents the "re-appearing cancelled order" bug when app comes to foreground.
+    //   only allow reviving it when the server returns a fresh live offer/assignment
+    //   (e.g., an order was re-broadcasted and accepted after an earlier 10s expiry).
     if (currentStatus === 'cancelled') {
-      // A fresh active offer from the API is stronger evidence than a stale
-      // local cancellation (for example, a previously declined offer).
-      if (incomingStatus === 'pending') {
-        state.items[index] = { ...currentItem, ...assignment, status: 'pending' };
+      const isLiveIncoming = ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(incomingStatus);
+      if (isLiveIncoming) {
+        state.items[index] = { ...currentItem, ...assignment, status: incomingStatus };
+        const revivedCodes = [assignment.code, assignment.id, currentItem.code];
+        if (state.cancelledAlert.visible && revivedCodes.includes(state.cancelledAlert.orderCode || '')) {
+          state.cancelledAlert = { visible: false, orderCode: null };
+        }
+        if (state.dismissedCancelledAlerts?.length) {
+          state.dismissedCancelledAlerts = state.dismissedCancelledAlerts.filter(
+            (c) => c !== assignment.code && c !== assignment.id && c !== currentItem.code
+          );
+        }
       }
       return;
     }
@@ -68,6 +76,13 @@ function upsertAssignment(state: AssignmentState, assignment: Assignment) {
     // ── RULE 2: If the API says the order is cancelled/completed,
     //   always honour that (ground truth from server).
     if (incomingStatus === 'cancelled' || incomingStatus === 'completed') {
+      // A detail/history response without an offer id can be stale after this
+      // same order was re-offered. Keep the live offer until cancellation is
+      // confirmed by a cancellation event or by a current offer-aware refresh.
+      const currentIsLive = ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(currentStatus);
+      if (incomingStatus === 'cancelled' && currentIsLive && currentItem.offerId && !assignment.offerId) {
+        return;
+      }
       state.items[index] = { ...currentItem, ...assignment, status: incomingStatus };
       return;
     }
@@ -79,18 +94,51 @@ function upsertAssignment(state: AssignmentState, assignment: Assignment) {
       newStatus = currentStatus;
     }
 
-    // Normal merge (not replace) — keep more-specific type
+    // Normal merge (not replace) — keep more-specific type and real customer details
+    // (never overwrite real customer info with unaccepted-offer placeholder text).
     let newType = assignment.type;
     const isSpecificType = (t?: string) => Boolean(t && !['delivery', 'other'].includes(t.toLowerCase()));
     if (isSpecificType(currentItem.type) && !isSpecificType(assignment.type)) {
       newType = currentItem.type;
     }
 
-    state.items[index] = { ...currentItem, ...assignment, status: newStatus, type: newType };
+    const isPlaceholderCustomer =
+      assignment.customer?.name === 'Customer' &&
+      assignment.customer?.address === 'order details available after acceptance';
+    const hasRealCurrentCustomer =
+      Boolean(currentItem.customer?.name) &&
+      currentItem.customer?.name !== 'Customer';
+
+    const mergedCustomer =
+      isPlaceholderCustomer && hasRealCurrentCustomer ? currentItem.customer : assignment.customer;
+
+    state.items[index] = {
+      ...currentItem,
+      ...assignment,
+      offerId: assignment.offerId === assignment.id && currentItem.offerId ? currentItem.offerId : (assignment.offerId ?? currentItem.offerId),
+      totalAmount: isPlaceholderCustomer && currentItem.totalAmount ? currentItem.totalAmount : assignment.totalAmount,
+      codAmount: isPlaceholderCustomer && currentItem.codAmount ? currentItem.codAmount : assignment.codAmount,
+      isCod: isPlaceholderCustomer && currentItem.isCod !== undefined ? currentItem.isCod : assignment.isCod,
+      customer: mergedCustomer,
+      status: newStatus,
+      type: newType,
+    };
   } else {
     // ── RULE 4: Don't add a new item if it's already cancelled — no point showing it.
     if (assignment.status === 'cancelled') {
       return;
+    }
+    if (state.dismissedCancelledAlerts?.length) {
+      state.dismissedCancelledAlerts = state.dismissedCancelledAlerts.filter(
+        (c) => c !== assignment.code && c !== assignment.id
+      );
+    }
+    if (
+      ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(assignment.status) &&
+      state.cancelledAlert.visible &&
+      [assignment.code, assignment.id].includes(state.cancelledAlert.orderCode || '')
+    ) {
+      state.cancelledAlert = { visible: false, orderCode: null };
     }
     state.items.push(assignment);
   }
@@ -479,19 +527,33 @@ const assignmentSlice = createSlice({
       }
       state.cancelledAlert = { visible: false, orderCode: null };
     },
-    // Immediately mark an order as cancelled in Redux (used when cancel notification arrives
-    // so the card disappears instantly without waiting for API round-trip).
+    // Immediately remove a cancelled order from the active/cache list. Its history
+    // remains available from the orders API, and persistenceMiddleware purges local copies.
     markOrderCancelled: (state, action: PayloadAction<string>) => {
       const idOrCode = action.payload;
-      const idx = state.items.findIndex(
-        (item) =>
-          item.id === idOrCode ||
-          item.offerId === idOrCode ||
-          item.code === idOrCode
+      state.items = state.items.filter(
+        (item) => item.id !== idOrCode && item.offerId !== idOrCode && item.code !== idOrCode
       );
-      if (idx >= 0) {
-        state.items[idx] = { ...state.items[idx], status: 'cancelled' };
-      }
+    },
+    // Remove an assignment locally when its offer expires, is declined, released, or reassigned.
+    removeAssignment: (
+      state,
+      action: PayloadAction<{ orderId: string; offerId?: string | null; orderNumber?: string; ignoreOfferGuard?: boolean }>
+    ) => {
+      const { orderId, offerId, orderNumber, ignoreOfferGuard } = action.payload;
+      state.items = state.items.filter((item) => {
+        const matches =
+          item.id === orderId ||
+          (Boolean(orderNumber) && item.code === orderNumber) ||
+          (Boolean(offerId) && item.offerId === offerId);
+        if (!matches) return true;
+
+        // Avoid deleting a newer re-offered assignment because of an older offer expiry/decline
+        if (!ignoreOfferGuard && offerId && item.offerId && item.offerId !== offerId) {
+          return true;
+        }
+        return false;
+      });
     },
   },
   extraReducers: (builder) => {
@@ -527,12 +589,9 @@ const assignmentSlice = createSlice({
       })
       .addCase(startNavigation.rejected, (state, action) => {
         state.isMutating = false;
-        const targetId = action.meta.arg;
-        const errMsg = String(action.error.message || '');
-        if (targetId && (errMsg.includes('403') || errMsg.includes('not assigned'))) {
-          const idx = state.items.findIndex((i) => i.id === targetId || i.offerId === targetId);
-          if (idx >= 0) state.items[idx] = { ...state.items[idx], status: 'cancelled' };
-        }
+        // Permission/action errors do not prove that the order was cancelled.
+        // AssignmentDetailScreen refreshes the server state before showing a
+        // cancellation message.
         state.error = action.error.message || 'Failed to start navigation';
       })
       .addCase(markArrived.pending, (state) => {
@@ -553,7 +612,7 @@ const assignmentSlice = createSlice({
       })
       .addCase(cancelAssignment.fulfilled, (state, action) => {
         state.isMutating = false;
-        upsertAssignment(state, action.payload);
+        state.items = state.items.filter((item) => item.id !== action.payload.id);
       })
       .addCase(cancelAssignment.rejected, (state, action) => {
         state.isMutating = false;
@@ -589,17 +648,20 @@ const assignmentSlice = createSlice({
         }
 
         // ── STALE PENDING OFFER CLEANUP ────────────────────────────────────────
-        // If we have a locally-tracked PENDING order that the API did NOT return
-        // at all, it means the offer was cancelled/expired on the server.
-        // Remove it so it doesn't keep showing on the home screen.
-        const apiIds = new Set(action.payload.map((a) => a.id));
-        state.items = state.items.filter((item) => {
-          if (item.status === 'pending') {
-            // Keep it only if the API explicitly returned it (still a live offer)
-            return apiIds.has(item.id) || apiIds.has(item.offerId ?? '');
-          }
-          return true; // Keep all non-pending items (active/completed/cancelled history)
-        });
+        // Only prune 'pending' offers when missing from the server offers response.
+        // Do NOT delete accepted/en_route/arrived/in_progress orders here because
+        // /api/v1/driver/assignments primarily returns offers; active orders are
+        // verified individually via fetchAssignmentById (GET /api/v1/orders/{id}),
+        // which reconciles forbidden detail reads with the current offer list.
+        if (!action.meta.arg) {
+          const apiIds = new Set(action.payload.map((a) => a.id));
+          state.items = state.items.filter((item) => {
+            if (item.status === 'pending') {
+              return apiIds.has(item.id) || (item.offerId ? apiIds.has(item.offerId) : false);
+            }
+            return true;
+          });
+        }
 
         state.listStatus = 'succeeded';
       })
@@ -705,7 +767,7 @@ const assignmentSlice = createSlice({
 });
 
 export const assignmentReducer = assignmentSlice.reducer;
-export const { addAssignment, clearError, restoreAssignments, restoreWorkspaceSummary, setHydrated, clearAssignments, showCancelledAlert, hideCancelledAlert, markOrderCancelled } = assignmentSlice.actions;
+export const { addAssignment, clearError, restoreAssignments, restoreWorkspaceSummary, setHydrated, clearAssignments, showCancelledAlert, hideCancelledAlert, markOrderCancelled, removeAssignment } = assignmentSlice.actions;
 
 // ─── Selectors ────────────────────────────────────────────────────────────────
 

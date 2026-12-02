@@ -4,17 +4,18 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { selectCancelledAlert, hideCancelledAlert } from '@/features/assignment/redux/assignmentSlice';
 import { useTheme, spacing, radius, typography } from '@/core/theme';
-import { router } from 'expo-router';
+import { router, useSegments } from 'expo-router';
 
 export function CancellationModal() {
   const { colors } = useTheme();
   const dispatch = useAppDispatch();
   const { visible, orderCode } = useAppSelector(selectCancelledAlert);
   const styles = React.useMemo(() => useStyles(colors), [colors]);
+  const segments = useSegments();
 
   const handleClose = () => {
     dispatch(hideCancelledAlert());
-    if (router.canGoBack()) {
+    if (segments[0] !== '(tabs)' && router.canGoBack()) {
       router.back();
     }
   };

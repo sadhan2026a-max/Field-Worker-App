@@ -1,6 +1,7 @@
 import React from 'react';
 import { MaterialIcons } from '@expo/vector-icons';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { CommonActions } from '@react-navigation/native';
 import { StyleSheet, Text, View, Pressable, BackHandler } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Button } from '@/components/ui/Button';
@@ -15,16 +16,26 @@ export function CompleteScreen() {
   const styles = React.useMemo(() => useStyles(colors), [colors]);
   const { id } = useLocalSearchParams<{ id: string }>();
   const { data: assignment, isLoading } = useAssignment(id);
+  const navigation = useNavigation();
+
+  const goToWorkspace = React.useCallback(() => {
+    navigation.dispatch(
+      CommonActions.reset({
+        index: 0,
+        routes: [{ name: '(tabs)' }],
+      })
+    );
+  }, [navigation]);
 
   useFocusEffect(
     React.useCallback(() => {
       const onBackPress = () => {
-        router.replace('/(tabs)');
+        goToWorkspace();
         return true;
       };
       const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
       return () => subscription.remove();
-    }, [])
+    }, [goToWorkspace])
   );
 
   if (isLoading || !assignment) {
@@ -63,7 +74,7 @@ export function CompleteScreen() {
           title: assignment.code,
           headerLeft: () => (
             <Pressable 
-              onPress={() => router.replace('/(tabs)')}
+              onPress={goToWorkspace}
               style={{ padding: 8, marginLeft: -8, marginRight: 16 }}
             >
               <MaterialIcons name="arrow-back" size={24} color={colors.textPrimary} />
@@ -88,7 +99,7 @@ export function CompleteScreen() {
         <Text style={styles.summaryValue}>{completedOn}</Text>
       </View>
 
-      <Button label="Back to Workspace" onPress={() => router.replace('/(tabs)')} style={styles.button} />
+      <Button label="Back to Workspace" onPress={goToWorkspace} style={styles.button} />
     </View>
   );
 }

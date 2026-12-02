@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { router } from 'expo-router';
 import { Assignment, PaymentMode } from '@/domain/entities/Assignment';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
@@ -72,6 +72,8 @@ export function useWorkspaceSummary() {
 export function useAssignments(status?: Assignment['status'] | string) {
   const dispatch = useAppDispatch();
   const items = useAppSelector(selectAssignments);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const listStatus = useAppSelector(selectListStatus);
 
   useEffect(() => {
@@ -105,9 +107,9 @@ export function useAssignments(status?: Assignment['status'] | string) {
     loadData();
   }, [dispatch, status]);
 
-  const refetch = async () => {
-    // On manual refresh, re-fetch each active and pending order by ID (guaranteed to work)
-    const currentItems = items;
+  const refetch = useCallback(async () => {
+    // Re-fetch each active and pending order by ID (guaranteed to work)
+    const currentItems = itemsRef.current;
     const nonTerminalStatuses = ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'];
     const activeOrders = currentItems.filter((a) => nonTerminalStatuses.includes(a.status));
 
@@ -124,10 +126,14 @@ export function useAssignments(status?: Assignment['status'] | string) {
     } catch (e) {
       // ignore bulk fetch error, individual items are already refreshed
     }
-  };
+  }, [dispatch, status]);
 
   const data = status ? items.filter((item) => item.status === status) : items;
-  return { data, isLoading: listStatus === 'idle' || listStatus === 'loading', refetch };
+  return {
+    data,
+    isLoading: data.length === 0 && (listStatus === 'idle' || listStatus === 'loading'),
+    refetch,
+  };
 }
 
 export function useAssignment(id: string) {
@@ -139,15 +145,6 @@ export function useAssignment(id: string) {
     if (id) {
       dispatch(fetchAssignmentById(id));
     }
-  }, [dispatch, id]);
-
-  // Poll every 15 seconds to detect cancellation mid-process on ANY screen
-  useEffect(() => {
-    if (!id) return;
-    const interval = setInterval(() => {
-      dispatch(fetchAssignmentById(id));
-    }, 15000);
-    return () => clearInterval(interval);
   }, [dispatch, id]);
 
   // Global cancellation guard — works on ALL screens (Proof, Checklist, Service, Delivery, etc.)
@@ -170,8 +167,9 @@ export function useAssignment(id: string) {
 
   const refetch = async () => {
     if (id) {
-      await dispatch(fetchAssignmentById(id)).unwrap();
+      return await dispatch(fetchAssignmentById(id)).unwrap();
     }
+    return undefined;
   };
 
   return { data: assignment, isLoading: !assignment && (detailStatus === 'idle' || detailStatus === 'loading'), refetch };
@@ -275,7 +273,23 @@ export function useAcceptOffer() {
   return {
     isPending,
     mutateAsync: async (id: string) => {
-      const result = await dispatch(acceptOfferThunk(id)).unwrap();
+      let result: Assignment;
+      try {
+        result = await dispatch(acceptOfferThunk(id)).unwrap();
+      } catch (acceptError) {
+        // Accept can return 409 when this offer was already accepted for the
+        // same driver. Refresh the order before treating that response as lost.
+        const currentAssignment = await dispatch(fetchAssignmentById(id))
+          .unwrap()
+          .catch(() => undefined);
+        if (
+          !currentAssignment ||
+          !['accepted', 'en_route', 'arrived', 'in_progress'].includes(currentAssignment.status)
+        ) {
+          throw acceptError;
+        }
+        result = currentAssignment;
+      }
       // Clear notification badge for this order locally and on the server
       const payload = { orderId: result.id, offerId: result.offerId, orderNumber: result.code };
       dispatch(markRelatedNotificationsRead(payload));

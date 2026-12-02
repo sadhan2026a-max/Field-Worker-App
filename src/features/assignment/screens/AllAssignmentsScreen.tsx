@@ -12,7 +12,7 @@ import { spacing, typography, palette, FontFamily, FontSize, useTheme } from '@/
 import { useAssignments, useWorkspaceSummary } from '@/hooks/useAssignments';
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
 import { selectDriver } from '@/features/auth/redux/authSlice';
-import { addAssignment, fetchAssignments, syncHistoryFromNotificationsThunk } from '@/features/assignment/redux/assignmentSlice';
+import { addAssignment } from '@/features/assignment/redux/assignmentSlice';
 import * as assignmentService from '@/features/assignment/api/assignmentService';
 import { useCurrentLocation, calculateDistanceKm } from '@/shared/utils/location';
 import { DistanceDisplay } from '@/features/assignment/components';
@@ -51,7 +51,7 @@ export function AllAssignmentsScreen() {
   const driver = useAppSelector(selectDriver);
   const dispatch = useAppDispatch();
   const { data: assignments, isLoading, refetch } = useAssignments();
-  const { data: summary, refetch: refetchSummary } = useWorkspaceSummary();
+  const { refetch: refetchSummary } = useWorkspaceSummary();
   const currentLocation = useCurrentLocation();
   const params = useLocalSearchParams<{ tab?: 'all' | 'pending' | 'completed' | 'cancelled' }>();
   const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'completed' | 'cancelled'>(params.tab || 'all');
@@ -64,35 +64,33 @@ export function AllAssignmentsScreen() {
 
   const handleSync = async () => {
     setIsSyncing(true);
-    await dispatch(syncHistoryFromNotificationsThunk()).unwrap();
-    await loadHistory();
+    await loadHistory(false);
     setIsSyncing(false);
   };
 
   const loadHistory = useCallback(async (showShimmer = true) => {
     try {
-      // 1. Immediately load whatever we have in local SQLite to show instantly
-      const localData = await assignmentService.getAssignments();
-      if (localData && localData.length > 0) {
-        setHistoryAssignments(localData);
-        showShimmer = false; // Don't show shimmer if we already have local data to display
-      }
-
       if (showShimmer) setHistoryLoading(true);
 
-      // 2. Sync from backend notifications
-      await dispatch(syncHistoryFromNotificationsThunk()).unwrap();
-      
-      // 3. Re-read SQLite after backend sync to get the latest
-      const finalData = await assignmentService.getAssignments();
-      setHistoryAssignments(finalData);
+      // Authoritative: completed + cancelled straight from the orders API (paged)
+      const apiHistory = await assignmentService.getOrderHistory();
+      setHistoryAssignments(apiHistory);
+
+      // Replace the local terminal cache with the API truth so stale entries
+      // (e.g. from the old notification-based flow) can't inflate counts later.
+      if (driver?.id) {
+        await assignmentService.replaceLifetimeHistory(driver.id, apiHistory);
+      }
     } catch (e) {
-      // Only clear if we completely fail and had no local data
-      setHistoryAssignments((prev) => prev.length ? prev : []);
+      // Offline / API failure: fall back to whatever terminal history is cached
+      if (driver?.id) {
+        const cached = await assignmentService.getLifetimeHistory(driver.id);
+        if (cached.length > 0) setHistoryAssignments(cached);
+      }
     } finally {
       if (showShimmer) setHistoryLoading(false);
     }
-  }, [dispatch]);
+  }, [driver?.id]);
 
   useEffect(() => {
     loadHistory(true);
@@ -116,41 +114,35 @@ export function AllAssignmentsScreen() {
   const validAssignments = (assignments ?? []).filter((a) => a.code !== 'N/A');
   const validHistoryAssignments = (historyAssignments ?? []).filter((a) => a.code !== 'N/A');
 
-  // Merge Redux assignments + API historyAssignments for completed/cancelled tabs
-  const reduxCompleted = validAssignments.filter((a) => a.status === 'completed');
-  const reduxCancelled = validAssignments.filter((a) => a.status === 'cancelled');
-
-  const completedMap = new Map<string, typeof assignments[0]>();
-  validHistoryAssignments.forEach((a) => { if (a.status === 'completed') completedMap.set(a.id, a); });
-  reduxCompleted.forEach((a) => completedMap.set(a.id, a));
-  const completedAssignments = Array.from(completedMap.values()).sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
-
-  const cancelledMap = new Map<string, typeof assignments[0]>();
-  validHistoryAssignments.forEach((a) => { if (a.status === 'cancelled') cancelledMap.set(a.id, a); });
-  reduxCancelled.forEach((a) => cancelledMap.set(a.id, a));
-  const cancelledAssignments = Array.from(cancelledMap.values()).sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
-
-  // Active assignments (pending, accepted, en_route, arrived, in_progress)
   const activeStatuses = ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'];
 
-  const pendingAssignments = [...validAssignments, ...validHistoryAssignments]
+  // Active orders come from the live Redux store…
+  const pendingAssignments = validAssignments
     .filter((a) => activeStatuses.includes(a.status))
-    .filter((a, index, self) => self.findIndex(t => t.id === a.id) === index)
+    .filter((a, index, self) => self.findIndex((t) => t.id === a.id) === index)
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-  // All assignments tab (combines active + completed + cancelled, deduped by ID)
+  // …while Completed / Cancelled come purely from the API history. Keeping each
+  // tab on a single source stops the count from jumping while cache/Redux/API
+  // resolve at different times (previously caused e.g. All 200 → All 170).
+  const completedAssignments = validHistoryAssignments
+    .filter((a) => a.status === 'completed')
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const cancelledAssignments = validHistoryAssignments
+    .filter((a) => a.status === 'cancelled')
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  // All tab = active (Redux) + completed + cancelled (API history), deduped by ID
   const allMap = new Map<string, typeof assignments[0]>();
-  validAssignments.forEach((a) => allMap.set(a.id, a));
-  validHistoryAssignments.forEach((a) => allMap.set(a.id, a));
+  pendingAssignments.forEach((a) => allMap.set(a.id, a));
+  completedAssignments.forEach((a) => allMap.set(a.id, a));
+  cancelledAssignments.forEach((a) => allMap.set(a.id, a));
   const allAssignments = Array.from(allMap.values()).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 
-  const displayCompletedCount = Math.max(summary?.completedCount ?? 0, completedAssignments.length);
+  const displayCompletedCount = completedAssignments.length;
   const displayCancelledCount = cancelledAssignments.length;
 
   const todayStr = new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });

@@ -18,6 +18,67 @@ const persistenceMiddleware: Middleware = (store) => (next) => (action) => {
       }
     }
   }
+
+  if (action && typeof action === 'object' && 'type' in action && typeof action.type === 'string') {
+    const actionType = action.type;
+    const isCacheRemoval =
+      actionType === 'assignment/markOrderCancelled' ||
+      actionType === 'assignment/removeAssignment' ||
+      actionType === 'assignment/cancelAssignment/fulfilled' ||
+      actionType === 'assignment/releaseAssignment/fulfilled' ||
+      actionType === 'assignment/releaseAssignment/rejected';
+
+    if (isCacheRemoval) {
+      const payload = (action as any).payload || {};
+      const arg = (action as any).meta?.arg || {};
+      const identity = typeof payload === 'string'
+        ? { id: payload, code: payload }
+        : {
+            id: payload.orderId || payload.id || arg.id,
+            offerId: payload.offerId || arg.offerId,
+            code: payload.orderNumber || payload.code || arg.orderNumber,
+          };
+      const identifiers = new Set([identity.id, identity.offerId, identity.code].filter(Boolean));
+      const currentItems = state.assignment.items;
+      const stillPresent = currentItems.some((item) =>
+        [item.id, item.offerId, item.code].some((value) => value && identifiers.has(value))
+      );
+
+      if (identifiers.size > 0 && !stillPresent) {
+        const driverId = state.auth.driver?.id;
+        void (async () => {
+          try {
+            const cached = await AsyncStorage.getItem('persisted_assignments');
+            if (cached) {
+              const assignments = JSON.parse(cached);
+              if (Array.isArray(assignments)) {
+                const remaining = assignments.filter((item: any) =>
+                  ![item.id, item.offerId, item.code].some((value) => value && identifiers.has(value))
+                );
+                await AsyncStorage.setItem('persisted_assignments', JSON.stringify(remaining));
+              }
+            }
+
+            if (driverId) {
+              const historyKey = `lifetime_history_${driverId}`;
+              const history = await AsyncStorage.getItem(historyKey);
+              if (history) {
+                const assignments = JSON.parse(history);
+                if (Array.isArray(assignments)) {
+                  const remaining = assignments.filter((item: any) =>
+                    ![item.id, item.offerId, item.code].some((value) => value && identifiers.has(value))
+                  );
+                  await AsyncStorage.setItem(historyKey, JSON.stringify(remaining));
+                }
+              }
+            }
+          } catch (error) {
+            console.warn('Failed to clear removed assignment cache:', error);
+          }
+        })();
+      }
+    }
+  }
   return result;
 };
 

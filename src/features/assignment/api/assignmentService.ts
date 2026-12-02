@@ -37,17 +37,33 @@ export async function saveLifetimeHistory(driverId: string, assignments: Assignm
   try {
     // Only save terminal states to lifetime history
     const toSave = assignments.filter(a => a.status === 'completed' || a.status === 'cancelled');
-    if (toSave.length === 0) return;
-
     const existing = await getLifetimeHistory(driverId);
-    
+    const activeIds = new Set(
+      assignments
+        .filter(a => ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(a.status))
+        .map(a => a.id)
+    );
     const map = new Map<string, Assignment>();
-    existing.forEach(a => map.set(a.id, a));
+    existing.filter(a => !activeIds.has(a.id)).forEach(a => map.set(a.id, a));
     toSave.forEach(a => map.set(a.id, a));
 
     await AsyncStorage.setItem(getLocalHistoryKey(driverId), JSON.stringify(Array.from(map.values())));
   } catch (e) {
     logger.warn('assignment', 'Failed to save lifetime history', e);
+  }
+}
+
+/**
+ * Overwrites the entire lifetime history with the given set of terminal orders.
+ * Use this when a complete, authoritative history has been loaded from the API
+ * so stale/incorrect cached entries are dropped rather than merged in.
+ */
+export async function replaceLifetimeHistory(driverId: string, assignments: Assignment[]) {
+  try {
+    const terminal = assignments.filter(a => a.status === 'completed' || a.status === 'cancelled');
+    await AsyncStorage.setItem(getLocalHistoryKey(driverId), JSON.stringify(terminal));
+  } catch (e) {
+    logger.warn('assignment', 'Failed to replace lifetime history', e);
   }
 }
 
@@ -95,6 +111,23 @@ function mapOrderStatus(status: string): Assignment['status'] {
     case 'cancelled':
     case 'failed': return 'cancelled';
     default: return 'pending'; // Pending / Offered
+  }
+}
+
+function mapOfferStatus(status?: string): Assignment['status'] | undefined {
+  switch (status?.toLowerCase()) {
+    case 'offered':
+    case 'pending': return 'pending';
+    case 'accepted':
+    case 'assigned': return 'accepted';
+    case 'enroute':
+    case 'en_route': return 'en_route';
+    case 'arrived': return 'arrived';
+    case 'inprogress':
+    case 'in_progress': return 'in_progress';
+    case 'completed':
+    case 'delivered': return 'completed';
+    default: return undefined;
   }
 }
 
@@ -280,7 +313,10 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
       api.get('/api/v1/driver/orders?PageSize=100', { _suppressLog: true } as any),
     ]);
 
-    const response = assignmentsRes.status === 'fulfilled' ? assignmentsRes.value : { data: [] };
+    if (assignmentsRes.status === 'rejected') {
+      throw assignmentsRes.reason;
+    }
+    const response = assignmentsRes.value;
     const driverOrders: OrderDto[] = driverOrdersRes.status === 'fulfilled' && Array.isArray((driverOrdersRes.value.data as any)?.items || driverOrdersRes.value.data)
       ? ((driverOrdersRes.value.data as any)?.items || driverOrdersRes.value.data)
       : [];
@@ -291,6 +327,7 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
     logger.debug('assignment', `RAW OFFERS FROM API:`, JSON.stringify(offers.slice(0, 2)));
   } catch (e: any) {
     logger.warn('assignment', `Failed to fetch driver assignments. Status code: ${e?.response?.status}`, e);
+    throw e;
   }
 
   const validOffers = Array.isArray(offers) ? offers.filter((i) => {
@@ -304,10 +341,27 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
 
   // Dedupe by orderId — the same order can have more than one offer in its history
   // (e.g. re-offered after expiry), and only the underlying order is what we display.
-  const uniqueOffers = Array.from(new Map(validOffers.map((o) => {
+  const offerPriority = (o: any): number => {
+    const s = String(o?.status || '').toLowerCase();
+    if (['accepted', 'assigned', 'inprogress', 'in_progress', 'enroute', 'en_route', 'arrived', 'completed', 'delivered'].includes(s)) return 2;
+    if (['offered', 'pending'].includes(s)) return 1;
+    return 0;
+  };
+  const uniqueOffersMap = new Map<string, any>();
+  for (const o of validOffers) {
     const underlyingOrderId = o.orderId || o.id;
-    return [underlyingOrderId, o];
-  })).values());
+    const existing = uniqueOffersMap.get(underlyingOrderId);
+    if (!existing) { uniqueOffersMap.set(underlyingOrderId, o); continue; }
+    const ep = offerPriority(existing);
+    const np = offerPriority(o);
+    if (np > ep) { uniqueOffersMap.set(underlyingOrderId, o); }
+    else if (np === ep) {
+      const et = new Date(existing.offeredAt || existing.createdAt || 0).getTime() || 0;
+      const nt = new Date(o.offeredAt || o.createdAt || 0).getTime() || 0;
+      if (nt >= et) uniqueOffersMap.set(underlyingOrderId, o);
+    }
+  }
+  const uniqueOffers = Array.from(uniqueOffersMap.values());
 
   let cachedAssignmentsMap = new Map<string, Assignment>();
   try {
@@ -352,11 +406,17 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
 
 
 
-      // If the backend offer is still pending, enforce the pending status locally
-      // unless the actual order has been cancelled by the admin.
-      const os = offer.status?.toLowerCase();
-      if ((os === 'offered' || os === 'pending') && assignment.status !== 'cancelled') {
-        assignment.status = 'pending';
+      // A live driver offer is the current assignment state. The underlying order
+      // endpoint can briefly return its previous terminal status after a release
+      // and reassignment, so don't let that stale status hide the new offer.
+      const offerStatus = mapOfferStatus(offer.status);
+      if (
+        offerStatus &&
+        ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(offerStatus) &&
+        (assignment.status === 'cancelled' ||
+          (assignment.status === 'pending' && offerStatus !== 'pending'))
+      ) {
+        assignment.status = offerStatus;
       }
       return assignment;
     }
@@ -384,8 +444,12 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
     if (os === 'arrived') mappedStatus = 'arrived';
 
     if (isForbidden) {
-      if (os === 'offered' || os === 'pending') {
-        mappedStatus = 'pending';
+      const liveOfferStatus = mapOfferStatus(offer.status);
+      if (liveOfferStatus && ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(liveOfferStatus)) {
+        // A 403 from the order-details endpoint is expected before the driver
+        // accepts an offer. The active offer still proves that the order belongs
+        // in this driver's list.
+        mappedStatus = liveOfferStatus;
       } else if (isCompletedStatus) {
         mappedStatus = 'completed';
       } else {
@@ -446,12 +510,119 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
     };
   });
 
+  // Include active/assigned orders from /api/v1/driver/orders that are not
+  // present in /api/v1/driver/assignments (offers), so accepted orders are
+  // never dropped by stale-cleanup during background refreshes.
+  const allDriverOrders: OrderDto[] = (offers as any)._driverOrders || [];
+  const mappedIds = new Set(mapped.map((a) => a.id));
+  const mappedCodes = new Set(mapped.map((a) => a.code).filter(Boolean));
+  for (const driverOrder of allDriverOrders) {
+    if (!driverOrder?.id) continue;
+    if (mappedIds.has(driverOrder.id) || (driverOrder.orderNumber && mappedCodes.has(driverOrder.orderNumber))) {
+      continue;
+    }
+    mapped.push(mapOrderDtoToAssignment(driverOrder));
+  }
+
   const result = status ? mapped.filter((a) => a.status === status) : mapped;
   logger.debug('assignment', `Loaded ${result.length} assignment(s)`, {
     status,
     items: result.map(a => ({ id: a.id, status: a.status }))
   });
   return result;
+}
+
+export interface DriverOrdersQuery {
+  status?: string;
+  orderType?: string;
+  from?: string;
+  to?: string;
+}
+
+function buildDriverOrdersParams(query: DriverOrdersQuery, page: number, pageSize: number) {
+  const params: Record<string, any> = { Page: page, PageSize: pageSize };
+  if (query.status) params.Status = query.status;
+  if (query.orderType) params.OrderType = query.orderType;
+  if (query.from) params.From = query.from;
+  if (query.to) params.To = query.to;
+  return params;
+}
+
+async function fetchDriverOrdersPage(
+  query: DriverOrdersQuery,
+  page: number,
+  pageSize: number,
+): Promise<{ items: OrderDto[]; totalCount: number | null }> {
+  const response = await api.get('/api/v1/driver/orders', {
+    params: buildDriverOrdersParams(query, page, pageSize),
+    _suppressLog: true,
+  } as any);
+  const data: any = response.data;
+  const items: OrderDto[] = Array.isArray(data) ? data : (data?.items || []);
+  const totalCount = typeof data?.totalCount === 'number' ? data.totalCount : null;
+  return { items, totalCount };
+}
+
+/**
+ * Fetches every page of /api/v1/driver/orders for the given filter (following
+ * Pagination up to `maxPages`). The bulk /orders list is admin-only (403), but
+ * the self-service /driver/orders endpoint is paged and status-filterable, so
+ * this is the authoritative source for a driver's own order history.
+ */
+export async function fetchAllDriverOrders(
+  query: DriverOrdersQuery = {},
+  maxPages = 20,
+): Promise<OrderDto[]> {
+  const pageSize = 100;
+  const byId = new Map<string, OrderDto>();
+  let total: number | null = null;
+  let page = 1;
+
+  for (let i = 0; i < maxPages; i++) {
+    const { items, totalCount } = await fetchDriverOrdersPage(query, page, pageSize);
+    if (totalCount !== null) total = totalCount;
+    if (items.length === 0) break;
+    for (const order of items) if (order?.id) byId.set(order.id, order);
+    page += 1;
+  }
+
+  // Some backends page from 0, others from 1. If we came up short of the
+  // reported total, grab page 0 as well and dedupe.
+  if (total !== null && byId.size < total) {
+    try {
+      const { items } = await fetchDriverOrdersPage(query, 0, pageSize);
+      for (const order of items) if (order?.id) byId.set(order.id, order);
+    } catch {}
+  }
+
+  return Array.from(byId.values());
+}
+
+/**
+ * Returns the driver's completed + cancelled order history as structured data
+ * straight from the API — no reliance on notification text or lifetime cache.
+ * Pass `from` (ISO) to scope to a date range, e.g. today's orders.
+ */
+export async function getOrderHistory(
+  opts: { from?: string; to?: string; statuses?: string[] } = {},
+): Promise<Assignment[]> {
+  const statuses = opts.statuses ?? ['Completed', 'Cancelled'];
+  const results = await Promise.all(
+    statuses.map((status) =>
+      fetchAllDriverOrders({ status, from: opts.from, to: opts.to }).catch((e) => {
+        logger.warn('assignment', `Failed to fetch ${status} order history`, e);
+        return [] as OrderDto[];
+      }),
+    ),
+  );
+
+  const byId = new Map<string, Assignment>();
+  for (const list of results) {
+    for (const order of list) {
+      byId.set(order.id, mapOrderDtoToAssignment(order));
+    }
+  }
+  return Array.from(byId.values());
 }
 
 export async function acceptOffer(offerId: string): Promise<Assignment> {
@@ -526,6 +697,16 @@ export async function acceptOffer(offerId: string): Promise<Assignment> {
     // immediately, instead of the offer's placeholder text until the next refresh.
     const assignment = await fetchOrderAsAssignment(orderId, targetOfferId);
     if (assignment.status === 'cancelled') {
+      // Accept succeeded, but the order endpoint can lag behind the offer state
+      // after reassignment. Recheck the driver's current offers before rejecting
+      // the accepted order as cancelled.
+      const liveAssignment = (await getAssignments()).find(
+        (item) =>
+          (item.id === orderId || item.offerId === targetOfferId) &&
+          ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(item.status)
+      );
+      if (liveAssignment) return liveAssignment;
+
       logger.warn('assignment', `Accepted order ${orderId} but backend returned Cancelled status`);
       throw new Error('This order has been cancelled by the admin.');
     }
@@ -591,7 +772,27 @@ export async function declineOffer(offerId: string): Promise<void> {
 export async function getAssignmentById(id: string): Promise<Assignment | undefined> {
   logger.debug('assignment', 'Fetching assignment by id', { id });
   try {
-    return await fetchOrderAsAssignment(id);
+    const assignment = await fetchOrderAsAssignment(id);
+    if (assignment.status !== 'cancelled') return assignment;
+
+    // An order may have been released and re-offered while its order details
+    // endpoint still carries the old terminal status. A current driver offer
+    // takes precedence so notification taps and refreshes reopen the live order.
+    try {
+      const liveAssignment = (await getAssignments()).find(
+        (item) =>
+          (item.id === id || item.offerId === id) &&
+          ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(item.status)
+      );
+      if (liveAssignment) return liveAssignment;
+    } catch (refreshError) {
+      logger.warn('assignment', `Could not check current offers for cancelled order ${id}`, refreshError);
+      // Keep the current Redux assignment during an offer-list outage. A stale
+      // order response alone should not trigger a cancellation popup.
+      return undefined;
+    }
+
+    return assignment;
   } catch (e: any) {
     logger.warn('assignment', `Failed to fetch order ${id} (may be unaccepted offer), falling back to offers list`, e);
     try {
@@ -602,8 +803,10 @@ export async function getAssignmentById(id: string): Promise<Assignment | undefi
       const status = e?.response?.status;
       const errorMsg = String(e?.response?.data?.error || e?.response?.data?.message || e?.message || '');
       if (status === 403 || status === 404 || errorMsg.includes('not assigned')) {
-        logger.info('assignment', `Order ${id} is no longer assigned to driver, returning cancelled status`);
-        return { id, status: 'cancelled' } as any;
+        // Lack of access is not evidence that the order itself was cancelled.
+        // Preserve current local state and let a fresh offer/assignment update it.
+        logger.info('assignment', `Order ${id} is not directly accessible; no current driver offer was found`);
+        return undefined;
       }
 
       return undefined;

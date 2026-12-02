@@ -3,13 +3,14 @@ import { initAuth, selectDriver, selectIsLoading } from '@/features/auth/redux/a
 import { store } from '@/store';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { NotificationService, CHANNEL_NEW_ORDER, CHANNEL_CANCELLED } from '@/core/services/NotificationService';
+import { SignalRService, OrderUpdatedEvent } from '@/core/services/SignalRService';
 import * as Notifications from 'expo-notifications';
-import { fetchAssignments, fetchWorkspaceSummary, fetchOrderCompletionRequirements, restoreAssignments, restoreWorkspaceSummary, setHydrated, fetchAssignmentById, showCancelledAlert, hideCancelledAlert, markOrderCancelled, syncHistoryFromNotificationsThunk, addAssignment } from '@/features/assignment/redux/assignmentSlice';
+import { fetchAssignments, fetchWorkspaceSummary, fetchOrderCompletionRequirements, restoreAssignments, restoreWorkspaceSummary, setHydrated, fetchAssignmentById, showCancelledAlert, hideCancelledAlert, markOrderCancelled, removeAssignment, syncHistoryFromNotificationsThunk, addAssignment } from '@/features/assignment/redux/assignmentSlice';
 import { fetchNotifications } from '@/features/notification/redux/notificationSlice';
 import * as Haptics from 'expo-haptics';
 import { Stack, router, useSegments, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState, Component } from 'react';
+import { useCallback, useEffect, useState, Component, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -26,7 +27,6 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as SplashScreen from 'expo-splash-screen';
 import { Text, View, ScrollView, StyleSheet, Animated, Easing, AppState, AppStateStatus, Platform, StatusBar as RNStatusBar, Vibration } from 'react-native';
-import { useRef } from 'react';
 import { colors, typography, FontSize, ThemeProvider, useTheme } from '@/core/theme';
 import { TabletWrapper } from '@/shared/components/ui/TabletWrapper';
 import { CancellationModal } from '@/shared/components/ui/CancellationModal';
@@ -83,6 +83,224 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
   const driver = useAppSelector(selectDriver);
   const isLoading = useAppSelector(selectIsLoading);
   const handledNotifKeysRef = useRef<Set<string>>(new Set());
+
+  const claimAlertKey = useCallback((dedupKey: string): boolean => {
+    if (handledNotifKeysRef.current.has(dedupKey)) {
+      return false;
+    }
+    handledNotifKeysRef.current.add(dedupKey);
+    setTimeout(() => {
+      handledNotifKeysRef.current.delete(dedupKey);
+    }, 15000);
+    return true;
+  }, []);
+
+  const triggerOrderFeedback = useCallback(
+    (kind: 'new' | 'cancel', title: string, body: string, data: Record<string, any> = {}) => {
+      const dedupKey = `${kind}_${data?.orderNumber || data?.orderId || title}`;
+      if (!claimAlertKey(dedupKey)) return;
+
+      if (kind === 'cancel') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        if (Platform.OS === 'android') {
+          Vibration.cancel();
+          Vibration.vibrate(400);
+          Notifications.scheduleNotificationAsync({
+            content: {
+              title,
+              body,
+              sound: 'order_cancelled.wav',
+              data: { ...data, _isLocal: true },
+              priority: Notifications.AndroidNotificationPriority.MAX,
+              color: '#EF4444',
+            },
+            trigger: { channelId: CHANNEL_CANCELLED },
+          }).catch((error) => logger.warn('notification', 'Failed to show cancellation notification', error));
+        }
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        if (Platform.OS === 'android') {
+          Vibration.cancel();
+          Vibration.vibrate(250);
+          Notifications.scheduleNotificationAsync({
+            content: {
+              title,
+              body,
+              sound: 'new_order.wav',
+              data: { ...data, _isLocal: true },
+              priority: Notifications.AndroidNotificationPriority.MAX,
+              color: '#10B981',
+            },
+            trigger: { channelId: CHANNEL_NEW_ORDER },
+          }).catch((error) => logger.warn('notification', 'Failed to show new order notification', error));
+        }
+      }
+    },
+    [claimAlertKey]
+  );
+
+  const handleSignalROrderUpdated = useCallback(
+    (event: OrderUpdatedEvent) => {
+      const currentDriver = store.getState().auth.driver;
+      if (!currentDriver?.id) return;
+
+      const { orderId, offerId, orderNumber, status } = event;
+      const items = store.getState().assignment.items;
+      const existing = items.find(
+        (i) =>
+          i.id === orderId ||
+          (Boolean(offerId) && i.offerId === offerId) ||
+          (Boolean(orderNumber) && i.code === orderNumber)
+      );
+      const displayCode = orderNumber || existing?.code || orderId;
+
+      switch (status) {
+        case 'offered': {
+          triggerOrderFeedback(
+            'new',
+            'New order assigned',
+            `Order ${displayCode} is ready to accept`,
+            { orderId, relatedOrderId: orderId, orderNumber: displayCode, offerId }
+          );
+
+          if (!existing || existing.status === 'cancelled') {
+            dispatch(addAssignment({
+              id: orderId,
+              offerId: offerId || orderId,
+              code: displayCode,
+              type: existing?.type || 'delivery',
+              status: 'pending',
+              customer: {
+                name: 'Customer',
+                phone: 'N/A',
+                address: 'order details available after acceptance',
+                location: { latitude: 0, longitude: 0 },
+              },
+              distanceKm: 0,
+              etaMinutes: 0,
+              itemCount: 0,
+              totalAmount: 0,
+              codAmount: 0,
+              createdAt: new Date().toISOString(),
+              items: [],
+            }));
+          }
+
+          dispatch(fetchAssignmentById(orderId));
+          dispatch(fetchWorkspaceSummary(currentDriver.id));
+          dispatch(fetchNotifications());
+          break;
+        }
+
+        case 'accepted': {
+          const alreadyAccepted =
+            existing &&
+            ['accepted', 'en_route', 'arrived', 'in_progress'].includes(existing.status);
+          if (!alreadyAccepted) {
+            dispatch(fetchAssignmentById(orderId));
+            dispatch(fetchWorkspaceSummary(currentDriver.id));
+          }
+          break;
+        }
+
+        case 'declined':
+        case 'released':
+        case 'expired':
+        case 'reassigned': {
+          // A delayed event for an old offer must not remove a newer offer for
+          // the same order. Reconcile against the driver's current assignment
+          // list before dropping the card.
+          dispatch(fetchAssignments())
+            .unwrap()
+            .then((assignments) => {
+              const stillAssigned = assignments.find(
+                (assignment) =>
+                  (assignment.id === orderId || assignment.offerId === offerId || assignment.code === displayCode) &&
+                  ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(assignment.status)
+              );
+              if (stillAssigned) return;
+
+              const latestExisting = store.getState().assignment.items.find(
+                (item) => item.id === orderId || (Boolean(orderNumber) && item.code === orderNumber)
+              );
+              const wasActiveOrPending =
+                latestExisting &&
+                ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'].includes(latestExisting.status);
+
+              if (wasActiveOrPending && (status === 'expired' || status === 'reassigned')) {
+                Toast.show({
+                  type: 'info',
+                  text1: status === 'reassigned' ? 'Order Reassigned' : 'Offer Expired',
+                  text2: `Order ${displayCode} is no longer assigned to you.`,
+                });
+              }
+
+              dispatch(
+                removeAssignment({
+                  orderId,
+                  offerId,
+                  orderNumber: displayCode,
+                  ignoreOfferGuard: status === 'reassigned',
+                })
+              );
+              dispatch(fetchWorkspaceSummary(currentDriver.id));
+              if (status === 'expired' || status === 'reassigned') dispatch(fetchNotifications());
+            })
+            .catch((error) => {
+              logger.warn('signalr', `Could not reconcile ${status} event for order ${orderId}`, error);
+            });
+          break;
+        }
+
+        case 'cancelled': {
+          // SignalR can deliver a cancellation for an earlier offer after the
+          // same order has already been reassigned. Only cancel locally when the
+          // latest server state still says this order is cancelled.
+          dispatch(fetchAssignmentById(orderId))
+            .unwrap()
+            .then((assignment) => {
+              if (assignment?.status !== 'cancelled') {
+                logger.info('signalr', `Ignoring stale cancellation for order ${orderId}; current status is ${assignment?.status}`);
+                return;
+              }
+
+              dispatch(markOrderCancelled(orderId));
+              if (displayCode) dispatch(markOrderCancelled(displayCode));
+              dispatch(showCancelledAlert(displayCode));
+
+              triggerOrderFeedback(
+                'cancel',
+                'Order Cancelled',
+                `Order ${displayCode} has been cancelled`,
+                { orderId, relatedOrderId: orderId, orderNumber: displayCode, type: 'order.cancelled' }
+              );
+
+              dispatch(fetchAssignments());
+              dispatch(fetchWorkspaceSummary(currentDriver.id));
+              dispatch(fetchNotifications());
+            })
+            .catch((error) => {
+              logger.warn('signalr', `Could not confirm cancellation for order ${orderId}`, error);
+            });
+          break;
+        }
+
+        case 'completed': {
+          if (existing?.status !== 'completed') {
+            dispatch(fetchAssignmentById(orderId));
+            dispatch(fetchWorkspaceSummary(currentDriver.id));
+          }
+          break;
+        }
+
+        default: {
+          dispatch(fetchAssignmentById(orderId));
+          break;
+        }
+      }
+    },
+    [dispatch, triggerOrderFeedback]
+  );
 
   useEffect(() => {
     logger.info('bootstrap', '👋 SidhaHisab Rider starting up — dispatching initAuth');
@@ -152,77 +370,59 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
         titleStr.toLowerCase().includes('cancel') ||
         bodyStr.toLowerCase().includes('cancel');
 
-      // Deduplication: prevent processing the exact same order alert multiple times
       const orderCodeMatch = bodyStr.match(/ORD-[\w-]+/i);
       const orderCode = orderCodeMatch ? orderCodeMatch[0] : (orderId ? String(orderId) : '');
-      const dedupKey = `${isCancellation ? 'cancel' : 'new'}_${orderCode || orderId || titleStr}`;
-
-      if (handledNotifKeysRef.current.has(dedupKey)) {
+      const notifId = notification.request.identifier;
+      const pushGuardKey = `push_${notifId || `${isCancellation ? 'cancel' : 'new'}_${orderCode || orderId || titleStr}`}`;
+      if (!claimAlertKey(pushGuardKey)) {
         return;
       }
-      handledNotifKeysRef.current.add(dedupKey);
-      setTimeout(() => {
-        handledNotifKeysRef.current.delete(dedupKey);
-      }, 15000);
 
       dispatch(fetchNotifications());
 
       if (isCancellation) {
-        if (orderId) dispatch(markOrderCancelled(String(orderId)));
-        if (orderCode) dispatch(markOrderCancelled(orderCode));
-        dispatch(showCancelledAlert(orderCode));
+        // Confirm the live server status before cancelling in Redux or showing the modal.
+        // A delayed/stale cancel push from an earlier expired 10s broadcast must not
+        // cancel an order that has since been re-broadcasted and accepted.
+        if (orderId) {
+          dispatch(fetchAssignmentById(String(orderId)))
+            .unwrap()
+            .then((assignment) => {
+              if (assignment?.status !== 'cancelled') {
+                logger.info('notification', `Ignoring stale cancellation for order ${orderId}; server status is ${assignment?.status}`);
+                return;
+              }
 
-        if (Platform.OS === 'android') {
-          Notifications.scheduleNotificationAsync({
-            content: {
-              title: titleStr || 'Order Cancelled',
-              body: bodyStr || `Order ${orderCode} has been cancelled`,
-              sound: 'order_cancelled.wav',
-              data: { ...data, _isLocal: true },
-              priority: Notifications.AndroidNotificationPriority.MAX,
-              color: '#EF4444',
-            },
-            trigger: { channelId: CHANNEL_CANCELLED },
-          }).catch((error) => logger.warn('notification', 'Failed to show cancellation notification', error));
+              dispatch(markOrderCancelled(String(orderId)));
+              if (orderCode) dispatch(markOrderCancelled(orderCode));
+              dispatch(showCancelledAlert(orderCode));
+
+              triggerOrderFeedback(
+                'cancel',
+                titleStr || 'Order Cancelled',
+                bodyStr || `Order ${orderCode} has been cancelled`,
+                { ...data, orderNumber: orderCode || orderId }
+              );
+
+              setTimeout(() => {
+                dispatch(fetchAssignments());
+                dispatch(fetchWorkspaceSummary(currentDriver.id));
+              }, 2000);
+            })
+            .catch((err) => {
+              logger.warn('notification', `Could not confirm cancellation status for order ${orderId}`, err);
+            });
         }
-
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-        if (Platform.OS === 'android') {
-          Vibration.cancel();
-          Vibration.vibrate(400);
-        }
-
-        setTimeout(() => {
-          dispatch(fetchAssignments());
-          dispatch(fetchWorkspaceSummary(currentDriver.id));
-        }, 2000);
 
       } else if (orderId) {
         // ── NEW ORDER: show card on home screen INSTANTLY ────────────────────
-        // Single clean short buzz for new order
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        if (Platform.OS === 'android') {
-          Vibration.cancel();
-          Vibration.vibrate(250);
-        }
-
-        // 3. Extract order code & type from notification text
-        const orderCodeMatch = bodyStr.match(/ORD-[\w-]+/i);
-        const extractedCode = orderCodeMatch ? orderCodeMatch[0] : String(orderId);
-
-        if (Platform.OS === 'android') {
-          Notifications.scheduleNotificationAsync({
-            content: {
-              title: titleStr || 'New order assigned',
-              body: bodyStr || `Order ${extractedCode} is ready to accept`,
-              sound: 'new_order.wav',
-              data: { ...data, _isLocal: true },
-              priority: Notifications.AndroidNotificationPriority.MAX,
-              color: '#10B981',
-            },
-            trigger: { channelId: CHANNEL_NEW_ORDER },
-          }).catch((error) => logger.warn('notification', 'Failed to show new order notification', error));
-        }
+        const extractedCode = orderCode || String(orderId);
+        triggerOrderFeedback(
+          'new',
+          titleStr || 'New order assigned',
+          bodyStr || `Order ${extractedCode} is ready to accept`,
+          { ...data, orderNumber: extractedCode }
+        );
 
         // Detect order type from notification title/body text
         const bodyLower = bodyStr.toLowerCase();
@@ -236,30 +436,32 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
                     'delivery'
         );
 
-        // 3. Dispatch a placeholder assignment IMMEDIATELY so the card
-        //    appears on the home screen without waiting for the API.
-        //    The NextDeliveryCard already handles placeholder values:
-        //    name='Customer', address='order details available after acceptance'
-        dispatch(addAssignment({
-          id: String(orderId),
-          offerId: String(orderId),
-          code: extractedCode,
-          type: detectedType as any,
-          status: 'pending',
-          customer: {
-            name: 'Customer',
-            phone: 'N/A',
-            address: 'order details available after acceptance',
-            location: { latitude: 0, longitude: 0 },
-          },
-          distanceKm: 0,
-          etaMinutes: 0,
-          itemCount: 0,
-          totalAmount: 0,
-          codAmount: 0,
-          createdAt: new Date().toISOString(),
-          items: [],
-        }));
+        // 3. Dispatch a placeholder assignment IMMEDIATELY only if not already in Redux
+        const alreadyPresent = store.getState().assignment.items.some(
+          (i) => i.id === String(orderId) || i.code === extractedCode
+        );
+        if (!alreadyPresent) {
+          dispatch(addAssignment({
+            id: String(orderId),
+            offerId: String(orderId),
+            code: extractedCode,
+            type: detectedType as any,
+            status: 'pending',
+            customer: {
+              name: 'Customer',
+              phone: 'N/A',
+              address: 'order details available after acceptance',
+              location: { latitude: 0, longitude: 0 },
+            },
+            distanceKm: 0,
+            etaMinutes: 0,
+            itemCount: 0,
+            totalAmount: 0,
+            codAmount: 0,
+            createdAt: new Date().toISOString(),
+            items: [],
+          }));
+        }
 
         // 4. Fetch real details in background — upsertAssignment will update
         //    the placeholder with actual customer name, address, offerId etc.
@@ -309,6 +511,7 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
         if (!currentDriver?.id) return;
 
         logger.info('appstate', 'App came to foreground — refreshing assignments');
+        SignalRService.ensureConnected();
         dispatch(fetchAssignments());
         dispatch(fetchWorkspaceSummary(currentDriver.id));
         dispatch(fetchNotifications());
@@ -320,12 +523,29 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
     return () => subscription.remove();
   }, [dispatch]);
 
-  // Fetch dynamic completion requirements only when the user is fully logged in
+  // Connect SignalR real-time hub while driver is authenticated; disconnect on logout
   useEffect(() => {
-    if (driver?.id) {
-      dispatch(fetchOrderCompletionRequirements());
+    if (!driver?.id) {
+      SignalRService.stop();
+      return;
     }
-  }, [driver?.id, dispatch]);
+
+    dispatch(fetchOrderCompletionRequirements());
+    SignalRService.start({
+      onOrderUpdated: handleSignalROrderUpdated,
+      onSyncRequired: () => {
+        const activeDriver = store.getState().auth.driver;
+        if (!activeDriver?.id) return;
+        dispatch(fetchAssignments());
+        dispatch(fetchWorkspaceSummary(activeDriver.id));
+        dispatch(fetchNotifications());
+      },
+    });
+
+    return () => {
+      SignalRService.stop();
+    };
+  }, [driver?.id, dispatch, handleSignalROrderUpdated]);
 
   const segments = useSegments();
 

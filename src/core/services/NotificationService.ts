@@ -15,14 +15,32 @@ export const CHANNEL_CANCELLED = 'order_cancelled_v5';
 // Display heads-up banner on top of the screen, play sound, and show status bar icon!
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
-    const data = notification.request.content.data;
-    const notifType = String(data?.type || '').toLowerCase();
+    const data = (notification.request.content.data || {}) as Record<string, any>;
+    const notifType = String(data?.type || data?.Type || '').toLowerCase();
     const title = String(notification.request.content.title || '').toLowerCase();
+    const body = String(notification.request.content.body || '').toLowerCase();
     const isRemoteCancel = !data?._isLocal && (notifType.includes('cancel') || title.includes('cancel'));
+    const hasOrderRef = Boolean(
+      data?.relatedOrderId ||
+      data?.RelatedOrderId ||
+      data?.orderId ||
+      data?.OrderId ||
+      data?.assignmentId ||
+      data?.AssignmentId ||
+      data?.offerId ||
+      data?.OfferId ||
+      data?.orderNumber ||
+      data?.OrderNumber ||
+      data?.id ||
+      title.includes('assignment') ||
+      title.includes('offer') ||
+      /ord-[\w-]+/i.test(body)
+    );
+    const isRemoteOrderAlert = !data?._isLocal && (isRemoteCancel || hasOrderRef);
 
-    // If it's a raw remote cancellation, suppress the generic remote push so our specialized
-    // cancellation notification with order_cancelled.wav sound and modal triggers cleanly
-    if (isRemoteCancel) {
+    // Suppress raw remote order/cancel pushes in foreground because AppBootstrap
+    // deduplicates (SignalR + FCM) and triggers a single local notification with custom sound.
+    if (isRemoteOrderAlert) {
       return {
         shouldShowAlert: false,
         shouldPlaySound: false,

@@ -3,8 +3,10 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { logger } from './logger';
 import { SecureTokenStorage } from '@/core/services/secureStorage';
 
+export const API_BASE_URL = (process.env.EXPO_PUBLIC_BASE_URL || 'http://161.97.89.175:5091').replace(/\/$/, '');
+
 export const api = axios.create({
-  baseURL: process.env.EXPO_PUBLIC_BASE_URL || 'http://161.97.89.175:5091',
+  baseURL: API_BASE_URL,
   timeout: 30000,
   headers: {
     accept: 'application/json',
@@ -59,19 +61,75 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
-let isRefreshing = false;
-let failedQueue: { resolve: (value?: unknown) => void; reject: (reason?: any) => void }[] = [];
+let refreshPromise: Promise<string> | null = null;
 
-const processQueue = (error: any, token: string | null = null) => {
-  failedQueue.forEach(prom => {
-    if (error) {
-      prom.reject(error);
-    } else {
-      prom.resolve(token);
+async function clearSessionAndLogout(): Promise<void> {
+  await SecureTokenStorage.multiRemove(['riderToken', 'riderRefreshToken', 'riderId']);
+  const { store } = require('@/store');
+  const { logoutThunk } = require('@/features/auth/redux/authSlice');
+  store.dispatch(logoutThunk());
+}
+
+async function executeTokenRefresh(): Promise<string> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    try {
+      const refreshToken = await SecureTokenStorage.getItem('riderRefreshToken');
+      if (!refreshToken) {
+        throw new Error('No refresh token');
+      }
+
+      const base = (api.defaults.baseURL || API_BASE_URL).toString().replace(/\/$/, '');
+      const res = await axios.post(`${base}/api/v1/auth/refresh`, { refreshToken });
+      const newAccessToken: string | undefined = res.data?.accessToken;
+      const newRefreshToken: string | undefined = res.data?.refreshToken;
+
+      if (newAccessToken) {
+        await SecureTokenStorage.setItem('riderToken', newAccessToken);
+      }
+      if (newRefreshToken) {
+        await SecureTokenStorage.setItem('riderRefreshToken', newRefreshToken);
+      }
+
+      if (!newAccessToken) {
+        throw new Error('Refresh response did not include an access token');
+      }
+      return newAccessToken;
+    } catch (refreshError: any) {
+      const isNetworkErr =
+        !refreshError?.response ||
+        refreshError?.code === 'ECONNABORTED' ||
+        refreshError?.message?.includes('Network Error');
+      const isAuthRejection =
+        refreshError?.response?.status === 401 ||
+        refreshError?.response?.status === 403;
+
+      if (!isNetworkErr && isAuthRejection) {
+        await clearSessionAndLogout();
+      }
+      throw refreshError;
+    } finally {
+      refreshPromise = null;
     }
-  });
-  failedQueue = [];
-};
+  })();
+
+  return refreshPromise;
+}
+
+/**
+ * Refreshes the driver JWT using the stored refresh token, sharing a single
+ * in-flight request with Axios 401 retries to avoid refresh token races.
+ */
+export async function refreshAccessToken(): Promise<string | null> {
+  try {
+    return await executeTokenRefresh();
+  } catch {
+    return null;
+  }
+}
 
 api.interceptors.response.use(
   (response) => {
@@ -164,68 +222,27 @@ api.interceptors.response.use(
       }
     }
 
-    const isAuthEndpoint = originalRequest?.url?.includes('/auth/login') || originalRequest?.url?.includes('/auth/refresh') || originalRequest?.url?.includes('/auth/logout') || originalRequest?.url?.includes('/device-tokens');
+    const isAuthEndpoint =
+      originalRequest?.url?.includes('/auth/login') ||
+      originalRequest?.url?.includes('/auth/refresh') ||
+      originalRequest?.url?.includes('/auth/logout') ||
+      originalRequest?.url?.includes('/device-tokens');
 
     // Handle single-device policy: another device logged in, force logout immediately
     const errorCode = (error.response?.data as any)?.details?.code;
     if (error.response?.status === 401 && errorCode === 'session_invalidated') {
-      await SecureTokenStorage.multiRemove(['riderToken', 'riderRefreshToken', 'riderId']);
-      const { store } = require('@/store');
-      const { logoutThunk } = require('@/features/auth/redux/authSlice');
-      store.dispatch(logoutThunk());
+      await clearSessionAndLogout();
       return Promise.reject(Object.assign(error, { _sessionInvalidated: true }));
     }
 
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isAuthEndpoint) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        }).then(token => {
-          originalRequest.headers.Authorization = `Bearer ${token}`;
-          return api(originalRequest);
-        }).catch(err => {
-          return Promise.reject(err);
-        });
-      }
-
       originalRequest._retry = true;
-      isRefreshing = true;
-
       try {
-        const refreshToken = await SecureTokenStorage.getItem('riderRefreshToken');
-        if (refreshToken) {
-          const res = await axios.post(`${api.defaults.baseURL?.toString().replace(/\/$/, '')}/api/v1/auth/refresh`, { refreshToken });
-          const newAccessToken = res.data.accessToken;
-          const newRefreshToken = res.data.refreshToken;
-
-          if (newAccessToken) {
-            await SecureTokenStorage.setItem('riderToken', newAccessToken);
-          }
-          if (newRefreshToken) {
-            await SecureTokenStorage.setItem('riderRefreshToken', newRefreshToken);
-          }
-
-          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-          processQueue(null, newAccessToken);
-
-          return api(originalRequest);
-        } else {
-          processQueue(new Error('No refresh token'));
-          throw new Error('No refresh token');
-        }
+        const newAccessToken = await executeTokenRefresh();
+        originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
+        return api(originalRequest);
       } catch (refreshError: any) {
-        processQueue(refreshError, null);
-        const isNetworkErr = !refreshError?.response || refreshError?.code === 'ECONNABORTED' || refreshError?.message?.includes('Network Error');
-        const isAuthRejection = refreshError?.response?.status === 401 || refreshError?.response?.status === 403;
-        if (!isNetworkErr && isAuthRejection) {
-          await SecureTokenStorage.multiRemove(['riderToken', 'riderRefreshToken', 'riderId']);
-        const { store } = require('@/store');
-        const { logoutThunk } = require('@/features/auth/redux/authSlice');
-          store.dispatch(logoutThunk());
-        }
         return Promise.reject(refreshError);
-      } finally {
-        isRefreshing = false;
       }
     }
 

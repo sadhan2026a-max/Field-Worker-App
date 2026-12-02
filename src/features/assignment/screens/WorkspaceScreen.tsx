@@ -104,7 +104,7 @@ function SectionTitle({
       <Text style={[styles.sectionTitle, { color: palette.titleText }]}>{title}</Text>
       {count !== undefined && count > 0 && (
         <View style={[styles.sectionCountBadge, { backgroundColor: palette.viewAllBg, borderColor: palette.viewAllBorder }]}>
-          <Text style={[styles.sectionCountText, { color: palette.viewAllText }]}>{count} Active</Text>
+          <Text style={[styles.sectionCountText, { color: palette.viewAllText }]}>{count}</Text>
         </View>
       )}
       {isSearching && (
@@ -206,19 +206,6 @@ export function WorkspaceScreen() {
     }
   }, [isFocused]);
 
-  const hasPendingOrder = Boolean(allAssignments?.some((a) => a.status === 'pending'));
-
-  useEffect(() => {
-    if (!isFocused) return;
-    // Poll at a measured interval; rapid refreshes fan out into many order and
-    // history requests and flood the Metro terminal without improving delivery.
-    const pollInterval = hasPendingOrder ? 15000 : 60000;
-    const interval = setInterval(() => {
-      refetchAssignments();
-    }, pollInterval);
-    return () => clearInterval(interval);
-  }, [isFocused, hasPendingOrder, refetchAssignments, dispatch]);
-
   const [refreshing, setRefreshing] = useState(false);
   const [isTogglingAvailability, setIsTogglingAvailability] = useState(false);
   const [isInitialLoad, setIsInitialLoad] = useState(true);
@@ -311,7 +298,7 @@ export function WorkspaceScreen() {
   const nonTerminalStatuses = ['in_progress', 'arrived', 'en_route', 'accepted', 'pending'];
 
   const activeOrders = (allAssignments || [])
-    .filter((a) => nonTerminalStatuses.includes(a.status))
+    .filter((a) => a.code !== 'N/A' && nonTerminalStatuses.includes(a.status))
     .sort((a, b) => {
       const priority: Record<string, number> = {
         in_progress: 5,
@@ -426,9 +413,8 @@ export function WorkspaceScreen() {
           <>
             {/* ─── 1. Current Order Section (Live Order OR Searching for Orders) ─── */}
             <SectionTitle
-              icon={nextDelivery ? 'local-shipping' : 'search'}
-              title={nextDelivery ? 'Current Live Order' : (isAvailable ? 'Searching for Orders...' : 'Offline')}
-              count={nextDelivery ? 1 : 0}
+              icon={nextDelivery ? 'assignment' : 'search'}
+              title={nextDelivery ? 'Active Order' : (isAvailable ? 'Searching for Orders' : 'Offline')}
               isSearching={!nextDelivery && isAvailable}
               palette={palette}
               styles={styles}

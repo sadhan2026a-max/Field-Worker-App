@@ -75,7 +75,7 @@ export function ShiftOverviewCard({
         {/* Right: COD in Hand */}
         <Pressable
           style={({ pressed }) => [styles.podWrapper, pressed && styles.podPressed]}
-          onPress={() => safeRouter.push('/wallet?tab=cash')}
+          onPress={() => safeRouter.push('/wallet?tab=excess')}
         >
           <LinearGradient
             colors={palette.codGradient}
