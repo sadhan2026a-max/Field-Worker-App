@@ -123,6 +123,10 @@ export interface Assignment {
   proofPhotoUris?: string[];
   signatureUri?: string;
   deliveryNotes?: string;
+  /** Proof the server has on record (OrderDto.proofOfDelivery); null/undefined = none submitted yet. */
+  proofOfDelivery?: ProofOfDeliveryDto | null;
+  /** When a pending offer stops being acceptable (from /driver/assignments). */
+  offerExpiresAt?: string;
   paymentMode?: PaymentMode;
   receivedAmount?: number;
   paymentReferenceNumber?: string;
@@ -238,6 +242,10 @@ export interface OrderDto {
   customerPhoneSnapshot: string;
   pickupAddress: string;
   deliveryAddress: string;
+  pickupLat?: number | null;
+  pickupLng?: number | null;
+  deliveryLat?: number | null;
+  deliveryLng?: number | null;
   instructions: string;
   assignedDriverId: string | null;
   assignedDriverName: string | null;
@@ -268,6 +276,7 @@ export interface OrderDto {
   externalReferenceId: string | null;
   requiresDeliveryOtp: boolean;
   deliveryOtpVerifiedAt: string | null;
+  proofOfDelivery?: ProofOfDeliveryDto | null;
 }
 
 // ─── QR self-assign (GET /api/v1/qr/{token}, POST /api/v1/qr/{token}/accept) ──

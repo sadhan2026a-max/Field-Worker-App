@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 import { Driver } from '@/domain/entities/Driver';
 import { api } from '@/shared/services/axios';
 import { SecureTokenStorage } from '@/core/services/secureStorage';
@@ -28,7 +29,7 @@ export async function logout(): Promise<void> {
       await api.post('/api/v1/auth/logout', { refreshToken });
     }
   } catch (error: any) {
-    console.error('Logout API failed:', error);
+    console.warn('Logout API failed:', error?.message);
   } finally {
     await SecureTokenStorage.multiRemove(['riderToken', 'riderRefreshToken']);
     await AsyncStorage.removeItem('riderProfile');
@@ -67,15 +68,23 @@ export async function updateLocation(lat: number, lng: number): Promise<void> {
     await api.post(`/api/v1/drivers/${driverId}/location`, { lat, lng });
   } catch (error: any) {
     // Fail silently so it doesn't interrupt the user
-    console.warn('Failed to update driver location:', error);
+    console.warn('Failed to update driver location:', error?.message);
   }
+}
+
+const PUSH_TOKEN_KEY = 'registeredPushToken';
+
+/** The push token this phone last registered, so logout can remove it without asking the OS again. */
+export async function getRegisteredPushToken(): Promise<string | null> {
+  return AsyncStorage.getItem(PUSH_TOKEN_KEY);
 }
 
 export async function registerDeviceToken(token: string): Promise<void> {
   try {
-    await api.post('/api/v1/drivers/me/device-tokens', { token, platform: 'android' });
+    await api.post('/api/v1/drivers/me/device-tokens', { token, platform: Platform.OS });
+    await AsyncStorage.setItem(PUSH_TOKEN_KEY, token);
   } catch (error: any) {
-    console.error('Failed to register device token:', error);
+    console.warn('Failed to register device token:', error?.message);
   }
 }
 
@@ -84,9 +93,10 @@ export async function removeDeviceToken(token: string): Promise<void> {
     const riderToken = await SecureTokenStorage.getItem('riderToken');
     if (!riderToken) return;
     
-    await api.delete(`/api/v1/drivers/me/device-tokens?token=${encodeURIComponent(token)}`);
+    await api.delete('/api/v1/drivers/me/device-tokens', { params: { token } });
+    await AsyncStorage.removeItem(PUSH_TOKEN_KEY);
   } catch (error: any) {
-    console.error('Failed to remove device token:', error);
+    console.warn('Failed to remove device token:', error?.message);
   }
 }
 

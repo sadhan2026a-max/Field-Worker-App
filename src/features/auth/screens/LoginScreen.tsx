@@ -21,7 +21,7 @@ import * as Haptics from 'expo-haptics';
 import { Button } from '@/components/ui/Button';
 import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
-import { loginThunk, selectDriver, selectAuthError } from '@/features/auth/redux/authSlice';
+import { loginThunk, selectDriver, selectAuthError, selectLogoutReason } from '@/features/auth/redux/authSlice';
 import { useTheme, spacing, typography, FontSize, FontFamily, palette } from '@/core/theme';
 
 interface LoginForm {
@@ -100,6 +100,14 @@ export function LoginScreen() {
   const router = useRouter();
   const driver = useAppSelector(selectDriver);
   const authError = useAppSelector(selectAuthError);
+  // Set when the app signed the driver out by itself; cleared on the next login attempt.
+  const logoutReason = useAppSelector(selectLogoutReason);
+  const logoutMessage =
+    logoutReason === 'session_invalidated'
+      ? 'You were signed out because your account was used to sign in on another phone.'
+      : logoutReason === 'session_expired'
+        ? 'Your session has expired. Please sign in again.'
+        : null;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
@@ -187,6 +195,11 @@ export function LoginScreen() {
           </View>
 
           <View style={styles.formContainer}>
+            {logoutMessage && (
+              <View style={{ backgroundColor: colors.dangerLight, borderRadius: 10, padding: 12, marginBottom: 16 }}>
+                <Text style={{ color: colors.danger }}>{logoutMessage}</Text>
+              </View>
+            )}
             {/* Phone Field */}
             <Controller
               control={control}

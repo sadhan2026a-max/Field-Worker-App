@@ -11,6 +11,8 @@ import { spacing, typography, palette, colors, useTheme } from '@/core/theme';
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { saveServiceDetail } from '@/features/assignment/api/assignmentService';
 import { PartUsed } from '@/features/assignment/types/Assignment';
+import Toast from 'react-native-toast-message';
+import { toApiError } from '@/shared/utils/apiError';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
 import { addAssignment, selectCompletionRequirements } from '@/features/assignment/redux/assignmentSlice';
@@ -28,6 +30,7 @@ export function ServiceDetailScreen() {
   const [diagnosisNotes, setDiagnosisNotes] = useState(assignment?.serviceDetail?.diagnosisNotes || '');
   const [resolutionNotes, setResolutionNotes] = useState(assignment?.serviceDetail?.resolutionNotes || '');
   const [parts, setParts] = useState<PartUsed[]>(assignment?.serviceDetail?.partsUsed || []);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   React.useEffect(() => {
     if (assignment?.serviceDetail) {
@@ -91,13 +94,22 @@ export function ServiceDetailScreen() {
 
   const handleContinue = async () => {
     if (!diagnosisNotes || !resolutionNotes) return;
-    await saveServiceDetail(id as string, {
-      complaintDescription: assignment?.serviceDetail?.complaintDescription || '',
-      productRef: assignment?.serviceDetail?.productRef || '',
-      diagnosisNotes,
-      resolutionNotes,
-      partsUsed: parts.length > 0 ? parts : undefined,
-    });
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await saveServiceDetail(id as string, {
+        complaintDescription: assignment?.serviceDetail?.complaintDescription || '',
+        productRef: assignment?.serviceDetail?.productRef || '',
+        diagnosisNotes,
+        resolutionNotes,
+        partsUsed: parts.length > 0 ? parts : undefined,
+      });
+    } catch (error) {
+      Toast.show({ type: 'error', text1: 'Service details not saved', text2: toApiError(error).message });
+      return;
+    } finally {
+      setIsSubmitting(false);
+    }
 
     if (assignment) {
       dispatch(addAssignment({
@@ -193,7 +205,7 @@ export function ServiceDetailScreen() {
       </KeyboardAvoidingView>
 
       <ScreenFooter style={{ position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 10 }}>
-        <Button label="Continue to Photos" onPress={handleContinue} disabled={!isFormValid} />
+        <Button label="Continue to Photos" onPress={handleContinue} loading={isSubmitting} disabled={!isFormValid || isSubmitting} />
       </ScreenFooter>
     </SafeAreaView>
   );

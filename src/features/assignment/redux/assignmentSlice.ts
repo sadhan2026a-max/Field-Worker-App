@@ -5,6 +5,8 @@ import * as assignmentService from '@/services/assignmentService';
 import { logger } from '@/core/utils/logger';
 import { OrderCompletionRequirementDto } from '@/features/assignment/types/Assignment';
 import * as notificationService from '@/features/notification/api/notificationService';
+import { toApiError, ApiErrorInfo } from '@/shared/utils/apiError';
+import { getPositionForUpload } from '@/shared/utils/location';
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
@@ -142,6 +144,18 @@ function upsertAssignment(state: AssignmentState, assignment: Assignment) {
     }
     state.items.push(assignment);
   }
+}
+
+/**
+ * After accept/decline fails: drop the offer only when the server says it is gone
+ * (409 expired/taken, 404 not found). Network errors and 5xx keep it, and an order
+ * that is already accepted/active is never removed (protects against a double tap).
+ */
+function removeGoneOffer(state: AssignmentState, offerId: string, status?: number) {
+  if (status !== 409 && status !== 404) return;
+  state.items = state.items.filter(
+    (i) => !((i.offerId === offerId || i.id === offerId) && i.status === 'pending')
+  );
 }
 
 // ─── Thunks ───────────────────────────────────────────────────────────────────
@@ -341,129 +355,134 @@ export const addOrderNoteThunk = createAsyncThunk<void, { id: string; notes: str
   (params) => assignmentService.addOrderNote(params.id, params.notes),
 );
 
-export const startAssignment = createAsyncThunk<Assignment, string>(
+// Every order action below rejects with an ApiErrorInfo (see shared/utils/apiError), so a
+// screen's `.unwrap()` gets { status, message, missingRequirements, attemptsRemaining, ... }.
+type Rejected = { rejectValue: ApiErrorInfo };
+
+export const startAssignment = createAsyncThunk<Assignment, string, Rejected>(
   'assignment/startAssignment',
-  (id) => assignmentService.startAssignment(id),
+  async (id, { rejectWithValue }) => {
+    try {
+      return await assignmentService.startAssignment(id);
+    } catch (error) {
+      return rejectWithValue(toApiError(error, 'Failed to start the job'));
+    }
+  },
 );
 
 export const saveDeliveryProof = createAsyncThunk<
   Assignment,
-  { id: string; proofPhotoUris?: string[]; signatureUri?: string; deliveryNotes?: string }
->('assignment/saveDeliveryProof', async (params) => {
-  const result = await assignmentService.saveDeliveryProof(params.id, params);
-  return {
-    ...result,
-    proofPhotoUris: params.proofPhotoUris,
-    signatureUri: params.signatureUri,
-    deliveryNotes: params.deliveryNotes,
-  };
-});
-
-export const confirmPayment = createAsyncThunk(
-  'assignment/confirmPayment',
-  async (
-    params: { id: string; paymentMode: PaymentMode; receivedAmount: number; referenceNumber?: string },
-    { rejectWithValue }
-  ) => {
-    try {
-      const assignment = await assignmentService.confirmPayment(params.id, params);
-      // Manually attach payment info because backend OrderDto might not include it yet
-      return {
-        ...assignment,
-        paymentMode: params.paymentMode,
-        receivedAmount: params.receivedAmount,
-        paymentReferenceNumber: params.referenceNumber,
-      } as Assignment;
-    } catch (error: any) {
-      return rejectWithValue(error.response?.data?.message || 'Failed to confirm payment');
-    }
-  },
-);
-
-export const completeAssignment = createAsyncThunk<Assignment, string>(
-  'assignment/completeAssignment',
-  async (id, { rejectWithValue }) => {
-    try {
-      return await assignmentService.completeAssignment(id);
-    } catch (error: any) {
-      const data = error.response?.data;
-      const message = data?.message || data?.error || error.message || 'Failed to complete assignment';
-      const missingRequirements = data?.missingRequirements || data?.details?.missingRequirements;
-      return rejectWithValue({ message, missingRequirements, status: error.response?.status });
-    }
-  },
-);
-
-export const updateOrderItems = createAsyncThunk<
-  Assignment,
-  { id: string; items: { id: string; quantity: number }[] }
->('assignment/updateOrderItems', (params) => assignmentService.updateOrderItems(params.id, params.items));
-
-export const verifyOrderOtp = createAsyncThunk<
-  Assignment,
-  { id: string; otp: string }
->('assignment/verifyOrderOtp', async (params, { rejectWithValue }) => {
+  { id: string; proofPhotoUris?: string[]; signatureUri?: string; deliveryNotes?: string; idempotencyKey?: string },
+  Rejected
+>('assignment/saveDeliveryProof', async (params, { rejectWithValue }) => {
   try {
-    return await assignmentService.verifyOrderOtp(params.id, params.otp);
-  } catch (error: any) {
-    const data = error.response?.data;
-    const message = data?.message || data?.error || error.message || 'Failed to verify OTP';
-    const remainingAttempts = data?.remainingAttempts ?? data?.details?.remainingAttempts;
-    return rejectWithValue({ message, remainingAttempts, status: error.response?.status });
+    const position = await getPositionForUpload();
+    const result = await assignmentService.saveDeliveryProof(params.id, { ...params, position }, params.idempotencyKey);
+    return {
+      ...result,
+      proofPhotoUris: params.proofPhotoUris,
+      signatureUri: params.signatureUri,
+      deliveryNotes: params.deliveryNotes,
+    };
+  } catch (error) {
+    return rejectWithValue(toApiError(error, 'Failed to save proof'));
   }
 });
 
-export const acceptOffer = createAsyncThunk<Assignment, string>(
+export const confirmPayment = createAsyncThunk<
+  Assignment,
+  { id: string; paymentMode: PaymentMode; receivedAmount: number; referenceNumber?: string; idempotencyKey?: string },
+  Rejected
+>('assignment/confirmPayment', async (params, { rejectWithValue }) => {
+  try {
+    const assignment = await assignmentService.confirmPayment(params.id, params, params.idempotencyKey);
+    // OrderDto has no payment block, so keep what the driver entered for the summary screen.
+    return {
+      ...assignment,
+      paymentMode: params.paymentMode,
+      receivedAmount: params.receivedAmount,
+      paymentReferenceNumber: params.referenceNumber,
+    } as Assignment;
+  } catch (error) {
+    return rejectWithValue(toApiError(error, 'Failed to confirm payment'));
+  }
+});
+
+export const completeAssignment = createAsyncThunk<Assignment, { id: string; idempotencyKey?: string }, Rejected>(
+  'assignment/completeAssignment',
+  async ({ id, idempotencyKey }, { rejectWithValue }) => {
+    try {
+      return await assignmentService.completeAssignment(id, idempotencyKey);
+    } catch (error) {
+      return rejectWithValue(toApiError(error, 'Failed to complete the job'));
+    }
+  },
+);
+
+export const verifyOrderOtp = createAsyncThunk<Assignment, { id: string; otp: string }, Rejected>(
+  'assignment/verifyOrderOtp',
+  async (params, { rejectWithValue }) => {
+    try {
+      return await assignmentService.verifyOrderOtp(params.id, params.otp);
+    } catch (error) {
+      return rejectWithValue(toApiError(error, 'Failed to verify OTP'));
+    }
+  },
+);
+
+export const acceptOffer = createAsyncThunk<Assignment, string, Rejected>(
   'assignment/acceptOffer',
   async (offerId, { rejectWithValue }) => {
     try {
       return await assignmentService.acceptOffer(offerId);
-    } catch (error: any) {
-      const data = error.response?.data;
-      const status = error.response?.status;
-      const message =
-        status === 409
-          ? 'This offer is no longer available or was already assigned.'
-          : data?.message || data?.error || error.message || 'Failed to accept offer';
-      const code = data?.code || data?.details?.code;
-      return rejectWithValue({ message, status, code });
+    } catch (error) {
+      return rejectWithValue(toApiError(error, 'Failed to accept offer'));
     }
   },
 );
 
-export const declineOffer = createAsyncThunk<string, string>(
+export const declineOffer = createAsyncThunk<string, string, Rejected>(
   'assignment/declineOffer',
-  async (id) => {
-    await assignmentService.declineOffer(id);
-    return id;
+  async (id, { rejectWithValue }) => {
+    try {
+      await assignmentService.declineOffer(id);
+      return id;
+    } catch (error) {
+      return rejectWithValue(toApiError(error, 'Failed to decline offer'));
+    }
   }
 );
 
-export const startNavigation = createAsyncThunk<Assignment, string>(
+export const startNavigation = createAsyncThunk<Assignment, string, Rejected>(
   'assignment/startNavigation',
-  async (id) => {
-    return await assignmentService.startNavigation(id);
+  async (id, { rejectWithValue }) => {
+    try {
+      return await assignmentService.startNavigation(id, await getPositionForUpload());
+    } catch (error) {
+      return rejectWithValue(toApiError(error, 'Failed to start navigation'));
+    }
   }
 );
 
-export const markArrived = createAsyncThunk<Assignment, string>(
+export const markArrived = createAsyncThunk<Assignment, string, Rejected>(
   'assignment/markArrived',
-  async (id) => {
-    return await assignmentService.markArrived(id);
+  async (id, { rejectWithValue }) => {
+    try {
+      return await assignmentService.markArrived(id, await getPositionForUpload());
+    } catch (error) {
+      return rejectWithValue(toApiError(error, 'Failed to mark as arrived'));
+    }
   }
 );
 
-export const cancelAssignment = createAsyncThunk<Assignment, { id: string; reason: string }>(
-  'assignment/cancelAssignment',
-  async (params) => {
-    return await assignmentService.cancelAssignment(params.id, params.reason);
-  }
-);
-
-export const releaseAssignment = createAsyncThunk<Assignment, { id: string; reason?: string }>(
+export const releaseAssignment = createAsyncThunk<Assignment, { id: string; reason?: string }, Rejected>(
   'assignment/releaseAssignment',
-  async (params) => {
-    return await assignmentService.releaseAssignment(params.id, params.reason);
+  async (params, { rejectWithValue }) => {
+    try {
+      return await assignmentService.releaseAssignment(params.id, params.reason);
+    } catch (error) {
+      return rejectWithValue(toApiError(error, 'Failed to release the order'));
+    }
   }
 );
 
@@ -592,7 +611,7 @@ const assignmentSlice = createSlice({
         // Permission/action errors do not prove that the order was cancelled.
         // AssignmentDetailScreen refreshes the server state before showing a
         // cancellation message.
-        state.error = action.error.message || 'Failed to start navigation';
+        state.error = action.payload?.message ?? action.error.message ?? 'Failed to start navigation';
       })
       .addCase(markArrived.pending, (state) => {
         state.isMutating = true;
@@ -604,19 +623,7 @@ const assignmentSlice = createSlice({
       })
       .addCase(markArrived.rejected, (state, action) => {
         state.isMutating = false;
-        state.error = action.error.message || 'Failed to mark as arrived';
-      })
-      .addCase(cancelAssignment.pending, (state) => {
-        state.isMutating = true;
-        state.error = null;
-      })
-      .addCase(cancelAssignment.fulfilled, (state, action) => {
-        state.isMutating = false;
-        state.items = state.items.filter((item) => item.id !== action.payload.id);
-      })
-      .addCase(cancelAssignment.rejected, (state, action) => {
-        state.isMutating = false;
-        state.error = action.error.message || 'Failed to cancel assignment';
+        state.error = action.payload?.message ?? action.error.message ?? 'Failed to mark as arrived';
       })
       // releaseAssignment
       .addCase(releaseAssignment.pending, (state) => {
@@ -629,11 +636,14 @@ const assignmentSlice = createSlice({
       })
       .addCase(releaseAssignment.rejected, (state, action) => {
         state.isMutating = false;
-        const targetId = (action.meta.arg as any)?.id;
-        if (targetId) {
+        // Only drop the order when the server says it is no longer ours (403/404).
+        // A network error must keep it: the release may never have reached the server.
+        const status = action.payload?.status;
+        const targetId = action.meta.arg?.id;
+        if (targetId && (status === 403 || status === 404)) {
           state.items = state.items.filter((i) => i.id !== targetId && i.offerId !== targetId);
         }
-        state.error = action.error.message || 'Failed to release assignment';
+        state.error = action.payload?.message ?? action.error.message ?? 'Failed to release assignment';
       });
 
     builder
@@ -688,7 +698,7 @@ const assignmentSlice = createSlice({
         state.error = action.error.message ?? 'Failed to load assignment';
       });
 
-    for (const thunk of [startAssignment, saveDeliveryProof, confirmPayment, completeAssignment, updateOrderItems, verifyOrderOtp]) {
+    for (const thunk of [startAssignment, saveDeliveryProof, confirmPayment, completeAssignment, verifyOrderOtp]) {
       builder
         .addCase(thunk.pending, (state) => {
           state.isMutating = true;
@@ -733,11 +743,8 @@ const assignmentSlice = createSlice({
       })
       .addCase(acceptOffer.rejected, (state, action) => {
         state.isMutating = false;
-        state.error = (action.payload as any)?.message ?? action.error.message ?? 'Failed to accept offer';
-        if (state.error?.includes('cancelled by the admin') || state.error?.includes('processed or expired') || (action.payload as any)?.status === 409 || state.error?.includes('no longer available')) {
-          const offerId = action.meta.arg;
-          state.items = state.items.filter((i) => i.offerId !== offerId && i.id !== offerId);
-        }
+        state.error = action.payload?.message ?? action.error.message ?? 'Failed to accept offer';
+        removeGoneOffer(state, action.meta.arg, action.payload?.status);
       })
       .addCase(declineOffer.pending, (state) => {
         state.isMutating = true;
@@ -750,16 +757,16 @@ const assignmentSlice = createSlice({
       })
       .addCase(declineOffer.rejected, (state, action) => {
         state.isMutating = false;
-        state.error = action.error.message ?? 'Failed to decline offer';
-        if (state.error?.includes('cancelled by the admin') || state.error?.includes('processed or expired') || (action.payload as any)?.status === 409 || state.error?.includes('no longer available')) {
-          const targetId = action.meta.arg;
-          state.items = state.items.filter((i) => i.offerId !== targetId && i.id !== targetId);
-        }
+        state.error = action.payload?.message ?? action.error.message ?? 'Failed to decline offer';
+        removeGoneOffer(state, action.meta.arg, action.payload?.status);
       })
       .addCase(fetchOrderCompletionRequirements.fulfilled, (state, action) => {
         const reqMap: Record<string, OrderCompletionRequirementDto> = {};
         action.payload.forEach((req) => {
-          reqMap[req.orderType.toLowerCase()] = req;
+          // Key by the app's type name ('ServiceVisit' -> 'service_visit') so screens can
+          // look it up with assignment.type.
+          const key = assignmentService.normalizeOrderType(req.orderType) ?? req.orderType.toLowerCase();
+          reqMap[key] = req;
         });
         state.completionRequirements = reqMap;
       });

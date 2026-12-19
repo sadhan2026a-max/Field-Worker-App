@@ -47,3 +47,12 @@ temp_*
 
 # Firebase Admin SDK Key
 serviceAccountKey.json
+
+# Debug dumps, scratch files and archives: never commit (they have held JWTs and server details)
+*.zip
+*.txt
+logcat*
+user_inputs*
+old_dynamic*
+fix_layout.js
+swagger.json

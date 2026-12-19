@@ -11,7 +11,8 @@ import { ScreenFooter } from '@/components/ui/ScreenFooter';
 import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { spacing, typography, palette, useTheme } from '@/core/theme';
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
-import { getChecklistTemplates, saveChecklist } from '@/features/assignment/api/assignmentService';
+import { getChecklist, saveChecklist } from '@/features/assignment/api/assignmentService';
+import { toApiError } from '@/shared/utils/apiError';
 import { ChecklistItem, ChecklistTemplateItem } from '@/features/assignment/types/Assignment';
 import { DynamicField } from '@/features/assignment/components/DynamicField';
 import { validateChecklistItem } from '@/features/assignment/utils/validation';
@@ -46,69 +47,60 @@ export function ChecklistScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
 
+  // The form is built from this order's own checklist (GET /orders/{id}/checklist, open to the
+  // assigned driver). Checklist templates are staff-only and their ids are not order item ids.
   const fetchTemplates = async () => {
-    if (!assignment?.type) return;
+    if (!assignment) return;
 
     setIsLoading(true);
     setError(null);
 
     try {
-      // Fetch templates based on assignment type (e.g., 'delivery' -> 'Delivery')
-      // Ensure the first letter is capitalized to match backend enums
-      const typeStr = assignment.type.charAt(0).toUpperCase() + assignment.type.slice(1);
-
-      let data: ChecklistTemplateItem[] = [];
+      let orderItems: ChecklistItem[];
       try {
-        data = await getChecklistTemplates(typeStr);
-      } catch (templateErr) {
-        // Fallback: If 403 Forbidden or other error, use the checklist already attached to the order
+        orderItems = await getChecklist(id as string);
+      } catch (loadErr) {
+        // Offline: fall back to the checklist that came with the order, if we have it.
         if (assignment.checklist && assignment.checklist.length > 0) {
-          data = assignment.checklist.map(item => ({
-            id: item.id,
-            orderType: typeStr,
-            label: item.label,
-            isRequired: item.isRequired,
-            isActive: true,
-            sortOrder: item.sortOrder,
-            itemType: item.itemType || 'Checkbox', // Default to basic checkbox
-            options: item.options || [],
-          }));
+          orderItems = assignment.checklist;
         } else {
-          if ((templateErr as any)?.response?.status === 403) {
-            data = [];
-          } else {
-            throw templateErr;
-          }
+          throw loadErr;
         }
       }
 
+      // Nothing to fill in for this order: go straight to proof.
+      if (orderItems.length === 0) {
+        router.replace(`/assignment/${id}/proof`);
+        return;
+      }
+
+      const data: ChecklistTemplateItem[] = orderItems.map((item) => ({
+        id: item.id,
+        orderType: assignment.type,
+        label: item.label,
+        isRequired: item.isRequired,
+        isActive: true,
+        sortOrder: item.sortOrder,
+        itemType: item.itemType || 'Checkbox',
+        options: item.options || [],
+      }));
       setTemplates(data);
 
-      // Initialize items state
       const initialItems: Record<string, ChecklistItem> = {};
-      data.forEach(t => {
-        const existingVal = assignment.checklist?.find(c => c.id === t.id);
-        initialItems[t.id] = {
-          id: t.id,
-          label: t.label,
-          isRequired: t.isRequired,
-          isChecked: existingVal?.isChecked || false,
-          value: existingVal?.value !== undefined && existingVal?.value !== null ? existingVal.value : (existingVal?.isChecked ? "true" : null),
-          notes: existingVal?.notes || null,
-          sortOrder: t.sortOrder,
-          checkedAt: existingVal?.checkedAt || null,
-          itemType: t.itemType,
-          options: t.options,
+      orderItems.forEach((item) => {
+        initialItems[item.id] = {
+          ...item,
+          isChecked: item.isChecked || false,
+          value: item.value !== undefined && item.value !== null ? item.value : (item.isChecked ? 'true' : null),
+          notes: item.notes || null,
+          checkedAt: item.checkedAt || null,
+          itemType: item.itemType || 'Checkbox',
+          options: item.options || [],
         };
       });
       setItems(initialItems);
-
     } catch (err: any) {
-      if (err?.response?.status === 403) {
-        safeRouter.push(`/assignment/${id}/proof`);
-        return;
-      }
-      setError('Failed to load checklist. Please check your connection and try again.');
+      setError(toApiError(err, 'Failed to load checklist.').message);
     } finally {
       setIsLoading(false);
     }
@@ -160,6 +152,11 @@ export function ChecklistScreen() {
       return;
     }
 
+    if (templates.length === 0) {
+      safeRouter.push(`/assignment/${id}/proof`);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const itemsArray = Object.values(items);
@@ -171,11 +168,7 @@ export function ChecklistScreen() {
       safeRouter.push(`/assignment/${id}/proof`);
 
     } catch (err: any) {
-      if (err?.response?.status === 403) {
-        safeRouter.push(`/assignment/${id}/proof`);
-        return;
-      }
-      Alert.alert('Error', 'Failed to save checklist. Please try again.');
+      Alert.alert('Checklist not saved', toApiError(err, 'Failed to save checklist. Please try again.').message);
     } finally {
       setIsSubmitting(false);
     }

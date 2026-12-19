@@ -13,6 +13,8 @@ import { spacing, typography, colors, useTheme } from '@/core/theme';
 import { useAssignment, useCompleteAssignment } from '@/features/assignment/hooks/useAssignments';
 import { saveSalesDetail } from '@/features/assignment/api/assignmentService';
 import { SalesOutcome } from '@/features/assignment/types/Assignment';
+import Toast from 'react-native-toast-message';
+import { toApiError } from '@/shared/utils/apiError';
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
 import { selectCompletionRequirements } from '@/features/assignment/redux/assignmentSlice';
 
@@ -26,6 +28,7 @@ export function SalesDetailScreen() {
   const requiresSalesOutcome = reqs ? reqs.requiresSalesOutcome : true; // Fallback
 
   const dispatch = useAppDispatch();
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [meetingNotes, setMeetingNotes] = useState(assignment?.salesDetail?.meetingNotes || '');
   const [outcome, setOutcome] = useState<SalesOutcome | ''>(assignment?.salesDetail?.outcome || '');
   const initialDate = assignment?.salesDetail?.followUpDate || '';
@@ -102,11 +105,21 @@ export function SalesDetailScreen() {
       formattedDateForBackend = `${followUpDate.split('-')[2]}-${followUpDate.split('-')[1]}-${followUpDate.split('-')[0]}`;
     }
 
-    await saveSalesDetail(id as string, {
-      meetingNotes,
-      outcome: outcome as SalesOutcome,
-      followUpDate: outcome === 'FollowUpNeeded' ? formattedDateForBackend : undefined
-    });
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await saveSalesDetail(id as string, {
+        meetingNotes,
+        // Not picked = no outcome (null), not an empty string the server can't read.
+        outcome: (outcome || null) as SalesOutcome,
+        followUpDate: outcome === 'FollowUpNeeded' ? formattedDateForBackend : undefined
+      });
+    } catch (error) {
+      Toast.show({ type: 'error', text1: 'Visit details not saved', text2: toApiError(error).message });
+      return;
+    } finally {
+      setIsSubmitting(false);
+    }
 
     // Sales skips proof/payment entirely
     safeRouter.push({ pathname: '/assignment/[id]/summary', params: { id: id as string } });
@@ -209,7 +222,8 @@ export function SalesDetailScreen() {
         <Button
           label="Review Job"
           onPress={handleComplete}
-          disabled={!isFormValid}
+          loading={isSubmitting}
+          disabled={!isFormValid || isSubmitting}
         />
       </ScreenFooter>
     </SafeAreaView>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { safeRouter } from '@/shared/utils/navigation';
 import { router } from 'expo-router';
@@ -19,6 +20,14 @@ import { radius, spacing, typography, colors, useTheme } from '@/core/theme';
 import { useAssignment, useSaveDeliveryProof, useCompleteAssignment } from '@/hooks/useAssignments';
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
 import { selectCompletionRequirements } from '@/features/assignment/redux/assignmentSlice';
+import { toApiError } from '@/shared/utils/apiError';
+import { newIdempotencyKey } from '@/shared/utils/idempotency';
+import { describeMissingRequirement } from '@/features/assignment/constants/missingRequirements';
+
+// Proof photos: at most this many, each scaled so its longest side is at most PHOTO_MAX_SIDE px.
+// Keeps one upload well under the server's 25 MB limit on mobile data.
+const MAX_PHOTOS = 5;
+const PHOTO_MAX_SIDE = 1280;
 
 export function ProofScreen() {
   const { colors } = useTheme();
@@ -28,6 +37,8 @@ export function ProofScreen() {
   const saveProof = useSaveDeliveryProof();
   const completeAssignment = useCompleteAssignment();
   const signaturePadRef = useRef<SignaturePadHandle>(null);
+  // One key per proof submit, reused on retry so a lost response can't save the proof twice.
+  const proofKeyRef = useRef<string | null>(null);
   
   const completionRequirements = useAppSelector(selectCompletionRequirements);
 
@@ -75,10 +86,27 @@ export function ProofScreen() {
       Toast.show({ type: 'error', text1: 'Camera permission required' });
       return;
     }
-    const result = await ImagePicker.launchCameraAsync({ quality: 0.6 });
-    if (!result.canceled) {
-      setPhotoUris((prev) => [...prev, result.assets[0].uri]);
+    if (photoUris.length >= MAX_PHOTOS) {
+      Toast.show({ type: 'info', text1: `Up to ${MAX_PHOTOS} photos`, text2: 'Remove a photo to add another.' });
+      return;
     }
+    const result = await ImagePicker.launchCameraAsync({ quality: 0.8 });
+    if (result.canceled) return;
+
+    const photo = result.assets[0];
+    let uri = photo.uri;
+    try {
+      // Scale down the longest side only when the photo is larger than PHOTO_MAX_SIDE.
+      const longest = Math.max(photo.width || 0, photo.height || 0);
+      const resize = longest > PHOTO_MAX_SIDE
+        ? [{ resize: (photo.width || 0) >= (photo.height || 0) ? { width: PHOTO_MAX_SIDE } : { height: PHOTO_MAX_SIDE } }]
+        : [];
+      const small = await manipulateAsync(photo.uri, resize, { compress: 0.7, format: SaveFormat.JPEG });
+      uri = small.uri;
+    } catch {
+      // Keep the original photo if resizing fails; the upload still works, just larger.
+    }
+    setPhotoUris((prev) => [...prev, uri]);
   };
 
   const clearSignature = () => {
@@ -102,13 +130,18 @@ export function ProofScreen() {
       return;
     }
 
+    if (saveProof.isPending) return;
+
     try {
+      if (!proofKeyRef.current) proofKeyRef.current = newIdempotencyKey();
       await saveProof.mutateAsync({
         id: assignment.id,
         proofPhotoUris: photoUris,
         signatureUri: requiresSignature ? signatureData : undefined,
         deliveryNotes: notes,
+        idempotencyKey: proofKeyRef.current,
       });
+      proofKeyRef.current = null;
 
       if (assignment.type === 'inspection') {
         safeRouter.push({ pathname: '/assignment/[id]/remarks', params: { id: assignment.id } });
@@ -121,22 +154,20 @@ export function ProofScreen() {
         safeRouter.push({ pathname: '/assignment/[id]/payment', params: { id: assignment.id } });
       }
     } catch (error: any) {
-      let errorMessage = error.response?.data?.error || error.response?.data?.message || 'An error occurred while saving.';
+      const err = toApiError(error, 'An error occurred while saving.');
+      // The server answered, so that attempt is over; keep the key only to retry a lost request.
+      if (!err.isNetworkError) proofKeyRef.current = null;
 
-      const missingReqs = error.response?.data?.details?.missingRequirements;
-      if (Array.isArray(missingReqs) && missingReqs.length > 0) {
-        const missingLabels = missingReqs.map((req: string) => {
-          if (req.startsWith('checklist:')) {
-            const id = req.split(':')[1];
-            const checklistItem = assignment.checklist?.find(c => c.id === id);
-            return checklistItem ? `"${checklistItem.label}"` : 'a checklist item';
-          }
-          return req;
-        });
-        errorMessage += `\nMissing: ${missingLabels.join(', ')}`;
+      let errorMessage = err.message;
+      if (err.status === 413) {
+        errorMessage = 'The photos are too large to upload. Remove one and try again.';
+      }
+      const missing = (err.missingRequirements ?? []).map((code) => describeMissingRequirement(code, assignment.checklist).label);
+      if (missing.length > 0) {
+        errorMessage += `\n${missing.join('\n')}`;
       }
 
-      Toast.show({ type: 'error', text1: 'Submission Failed', text2: errorMessage });
+      Toast.show({ type: 'error', text1: 'Proof not saved', text2: errorMessage });
     }
   };
 
@@ -221,7 +252,12 @@ export function ProofScreen() {
       </ScrollView>
 
         <ScreenFooter>
-          <Button label="Save & Continue" onPress={onSaveAndContinue} loading={saveProof.isPending || completeAssignment.isPending} />
+          <Button
+            label="Save & Continue"
+            onPress={onSaveAndContinue}
+            loading={saveProof.isPending || completeAssignment.isPending}
+            disabled={saveProof.isPending || completeAssignment.isPending}
+          />
         </ScreenFooter>
       </KeyboardAvoidingView>
     </View>

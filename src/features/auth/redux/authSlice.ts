@@ -7,11 +7,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
+/** Why the app signed the driver out by itself (shown once on the login screen). */
+export type LogoutReason = 'session_invalidated' | 'session_expired';
+
 interface AuthState {
   driver: Driver | null;
   tenant: authService.TenantInfo | null;
   isLoading: boolean;
   error: string | null;
+  logoutReason: LogoutReason | null;
 }
 
 const initialState: AuthState = {
@@ -19,6 +23,7 @@ const initialState: AuthState = {
   tenant: null,
   isLoading: true, // true on boot while we restore the session
   error: null,
+  logoutReason: null,
 };
 
 // ─── Thunks ───────────────────────────────────────────────────────────────────
@@ -56,7 +61,7 @@ export const initAuth = createAsyncThunk<Driver | null>(
 
 import { AxiosError } from 'axios';
 
-import { clearAssignments, hideCancelledAlert, autoSyncTodayOrdersThunk } from '@/features/assignment/redux/assignmentSlice';
+import { clearAssignments, autoSyncTodayOrdersThunk } from '@/features/assignment/redux/assignmentSlice';
 
 /** Login with phone + password */
 export const loginThunk = createAsyncThunk<
@@ -120,33 +125,45 @@ export const loginThunk = createAsyncThunk<
   }
 });
 
-/** Logout and clear storage */
-export const logoutThunk = createAsyncThunk<void>(
+/**
+ * Logout and clear storage. Pass a reason when the app signs the driver out by itself
+ * (session taken over / expired) so the login screen can say why.
+ * Every Redux slice is reset on auth/logout/fulfilled (see store.ts).
+ */
+export const logoutThunk = createAsyncThunk<LogoutReason | null, { reason?: LogoutReason } | void>(
   'auth/logout',
-  async (_, { dispatch }) => {
+  async (args) => {
     logger.info('auth', 'Driver logging out…');
 
-    // Clear persisted assignment data and Redux state on logout
+    // 1. Stop push to this phone first, while the login tokens still exist.
+    //    Uses the token saved at registration, so logout never shows a permission prompt.
     try {
-      await AsyncStorage.multiRemove(['persisted_assignments', 'persisted_workspace_summary', 'riderId']);
-    } catch (e) {
-      logger.warn('auth', 'Failed to clear persisted storage on logout', e);
-    }
-    dispatch(clearAssignments());
-    dispatch(hideCancelledAlert());
-
-    // Remove push token
-    try {
-      const token = await NotificationService.registerForPushNotificationsAsync();
-      if (token) {
-        await authService.removeDeviceToken(token);
+      const pushToken = await authService.getRegisteredPushToken();
+      if (pushToken) {
+        await authService.removeDeviceToken(pushToken);
       }
     } catch (tokenErr) {
       logger.warn('auth', 'Failed to remove push token on logout', tokenErr);
     }
 
+    // 2. Revoke the session on the server and delete the tokens on the phone.
     await authService.logout();
+
+    // 3. Delete this driver's cached data so the next driver on this phone starts clean.
+    try {
+      await AsyncStorage.multiRemove([
+        'persisted_assignments',
+        'persisted_workspace_summary',
+        'riderId',
+        // Old offline queue from earlier app versions (no longer used).
+        '@field_worker:offline_sync_queue',
+      ]);
+    } catch (e) {
+      logger.warn('auth', 'Failed to clear persisted storage on logout', e);
+    }
+
     logger.info('auth', 'Logout complete');
+    return (args && args.reason) || null;
   },
 );
 
@@ -213,6 +230,7 @@ const authSlice = createSlice({
     builder
       .addCase(loginThunk.pending, (state) => {
         state.error = null;
+        state.logoutReason = null;
       })
       .addCase(loginThunk.fulfilled, (state, action) => {
         state.driver = action.payload;
@@ -227,11 +245,16 @@ const authSlice = createSlice({
         state.isLoading = true;
         state.error = null;
       })
-      .addCase(logoutThunk.fulfilled, (state) => {
+      .addCase(logoutThunk.fulfilled, (state, action) => {
         state.driver = null;
+        state.tenant = null;
         state.isLoading = false;
+        state.logoutReason = action.payload;
       })
       .addCase(logoutThunk.rejected, (state, action) => {
+        // Local data is gone either way; never leave the driver stuck signed in.
+        state.driver = null;
+        state.tenant = null;
         state.error = action.error.message ?? 'Logout failed';
         state.isLoading = false;
       });
@@ -264,3 +287,4 @@ export const selectDriver = (state: StateWithAuth) => state.auth.driver;
 export const selectTenant = (state: StateWithAuth) => state.auth.tenant;
 export const selectIsLoading = (state: StateWithAuth) => state.auth.isLoading;
 export const selectAuthError = (state: StateWithAuth) => state.auth.error;
+export const selectLogoutReason = (state: StateWithAuth) => state.auth.logoutReason;

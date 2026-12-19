@@ -1,55 +1,83 @@
 import { useEffect, useState } from 'react';
 import * as Location from 'expo-location';
 import { updateLocation } from '../api/authService';
+import { useAppSelector } from '@/store/hooks';
+import { selectDriver } from '@/features/auth/redux/authSlice';
 
+// Send a position when the driver has moved this far…
+const MOVE_DISTANCE_M = 50;
+// …but never more often than this,
+const MIN_SEND_GAP_MS = 30_000;
+// and at least this often while online, even when standing still. The server treats a driver
+// with no ping for Assignment:MaxDriverIdleMinutes as not using the app, so this heartbeat
+// keeps an available driver who is waiting in one place eligible for auto-assignment.
+const HEARTBEAT_MS = 5 * 60_000;
+
+/**
+ * Sends the driver's position to the server while the app is open and the driver is
+ * Available or Busy. Stops when the driver goes Offline or logs out.
+ */
 export function useLocationTracking() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const driver = useAppSelector(selectDriver);
+  const isOnline = Boolean(driver?.id) && driver?.status !== 'Offline';
 
   useEffect(() => {
-    let locationSubscription: Location.LocationSubscription | null = null;
+    if (!isOnline) return;
+
+    // `cancelled` covers the permission prompt still being open when the effect is cleaned up
+    // (logout, going Offline): a watcher created after that is removed immediately.
+    let cancelled = false;
+    let subscription: Location.LocationSubscription | null = null;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let lastSentAt = 0;
+    let lastCoords: { latitude: number; longitude: number } | null = null;
+
+    const send = (coords: { latitude: number; longitude: number }, force = false) => {
+      lastCoords = coords;
+      const now = Date.now();
+      if (!force && now - lastSentAt < MIN_SEND_GAP_MS) return;
+      lastSentAt = now;
+      updateLocation(coords.latitude, coords.longitude);
+    };
 
     (async () => {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        
+        if (cancelled) return;
         if (status !== 'granted') {
           setErrorMsg('Permission to access location was denied');
-          console.warn('Location permission denied');
           return;
         }
 
-        // Send the initial location right away
-        const initialLocation = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced
-        });
-        if (initialLocation) {
-          updateLocation(initialLocation.coords.latitude, initialLocation.coords.longitude);
-        }
+        const initial = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        if (cancelled) return;
+        send(initial.coords, true);
 
-        // Start watching for location changes (foreground)
-        // Adjust distanceInterval (meters) or timeInterval (ms) based on desired frequency
-        locationSubscription = await Location.watchPositionAsync(
-          {
-            accuracy: Location.Accuracy.Balanced,
-            distanceInterval: 10, // Update every 10 meters
-            timeInterval: 20000,  // Or at least every 20 seconds
-          },
-          (location) => {
-            updateLocation(location.coords.latitude, location.coords.longitude);
-          }
+        const sub = await Location.watchPositionAsync(
+          { accuracy: Location.Accuracy.Balanced, distanceInterval: MOVE_DISTANCE_M },
+          (location) => send(location.coords),
         );
-      } catch (error) {
-        console.warn('Error starting location tracking:', error);
+        if (cancelled) {
+          sub.remove();
+          return;
+        }
+        subscription = sub;
+
+        heartbeat = setInterval(() => {
+          if (lastCoords) send(lastCoords, true);
+        }, HEARTBEAT_MS);
+      } catch (error: any) {
+        console.warn('Error starting location tracking:', error?.message);
       }
     })();
 
-    // Cleanup when component unmounts
     return () => {
-      if (locationSubscription) {
-        locationSubscription.remove();
-      }
+      cancelled = true;
+      subscription?.remove();
+      if (heartbeat) clearInterval(heartbeat);
     };
-  }, []);
+  }, [isOnline]);
 
   return { errorMsg };
 }

@@ -6,7 +6,6 @@ import {
   ServiceDetail,
   SalesDetail,
   ChecklistItem,
-  ChecklistTemplateItem,
   ReturnReasonOption,
   OrderDto,
   OrderStatus,
@@ -156,10 +155,11 @@ function mapOrderDtoToAssignment(order: OrderDto, offerId?: string): Assignment 
       name: extractCustomerName(order),
       phone: order.customerPhoneSnapshot || 'N/A',
       address: order.deliveryAddress || order.pickupAddress || 'Address not available',
-      location: {
-        latitude: (order as any).deliveryLatitude || (order as any).pickupLatitude || (order as any).latitude || 0,
-        longitude: (order as any).deliveryLongitude || (order as any).pickupLongitude || (order as any).longitude || 0
-      },
+      // Same point as the address above: the drop point when there is one, else the pickup point.
+      // 0,0 means "unknown" to the rest of the app (it then geocodes the address).
+      location: order.deliveryAddress
+        ? { latitude: order.deliveryLat ?? 0, longitude: order.deliveryLng ?? 0 }
+        : { latitude: order.pickupLat ?? 0, longitude: order.pickupLng ?? 0 },
     },
     distanceKm: order.deliveryChargeDistanceKm || 0,
     etaMinutes: 0,
@@ -233,6 +233,7 @@ function mapOrderDtoToAssignment(order: OrderDto, offerId?: string): Assignment 
       : undefined,
     requiresDeliveryOtp: order.requiresDeliveryOtp,
     deliveryOtpVerifiedAt: order.deliveryOtpVerifiedAt,
+    proofOfDelivery: order.proofOfDelivery ?? null,
     pickupWarehouseName: order.pickupWarehouseName,
     externalReferenceId: order.externalReferenceId,
   };
@@ -418,6 +419,9 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
       ) {
         assignment.status = offerStatus;
       }
+      if (assignment.status === 'pending' && offer.expiresAt) {
+        assignment.offerExpiresAt = offer.expiresAt;
+      }
       return assignment;
     }
 
@@ -507,6 +511,7 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
         String((offer as any).paymentMode || (offer as any).paymentMethod || (offer as any).order?.paymentMode || '').toLowerCase().includes('cod')
       ),
       createdAt: offer.offeredAt,
+      offerExpiresAt: mappedStatus === 'pending' ? offer.expiresAt : undefined,
     };
   });
 
@@ -630,62 +635,10 @@ export async function acceptOffer(offerId: string): Promise<Assignment> {
 
   const targetOfferId = offerId;
 
-  // ── Pre-flight check ────────────────────────────────────────────────────────
-  // Check if this offer is already known to be cancelled in the local/cached list.
-  // Note: We DO NOT call GET /api/v1/orders/{id} here because unassigned offers return
-  // 403 Forbidden before acceptance, which would wrongly block valid offers.
-  // Skip the full assignments refresh here; it waits on unrelated API calls
-  // before the accept request can even start. The accept endpoint validates
-  // whether this offer is still available.
-  // ────────────────────────────────────────────────────────────────────────────
-
-  let response;
-  try {
-    response = await api.post(`/api/v1/assignment-offers/${targetOfferId}/accept`, {});
-  } catch (error: any) {
-    // If targetOfferId returned 404 and is different from the original offerId, try the original ID
-    if (error.response?.status === 404 && targetOfferId !== offerId) {
-      try {
-        response = await api.post(`/api/v1/assignment-offers/${offerId}/accept`, {});
-      } catch (fallbackErr: any) {
-        const status = fallbackErr.response?.status;
-        const msg = fallbackErr.response?.data?.message || fallbackErr.response?.data?.error || '';
-        if (msg) {
-          if (msg.toLowerCase().includes('cancel')) {
-            throw new Error('This order has been cancelled by the admin.');
-          }
-          throw new Error(msg);
-        }
-        if (status === 409) {
-          throw new Error('This offer is no longer available or already assigned.');
-        }
-        if (status === 404) {
-          throw new Error('This offer is no longer available.');
-        }
-        throw new Error('Failed to accept offer');
-      }
-    } else {
-      const status = error.response?.status;
-      const msg = error.response?.data?.message || error.response?.data?.error || '';
-
-      if (msg) {
-        if (msg.toLowerCase().includes('cancel')) {
-          throw new Error('This order has been cancelled by the admin.');
-        }
-        throw new Error(msg);
-      }
-
-      if (status === 409) {
-        throw new Error('This offer is no longer available or already assigned.');
-      }
-
-      if (status === 404) {
-        throw new Error('This offer is no longer available.');
-      }
-
-      throw new Error('Failed to accept offer');
-    }
-  }
+  // No pre-flight check: the accept endpoint itself answers 409 when the offer has expired or
+  // was taken. The axios error is passed on unchanged so callers can read its HTTP status
+  // (see shared/utils/apiError); the backend's message ("This offer has expired.") is shown.
+  const response = await api.post(`/api/v1/assignment-offers/${targetOfferId}/accept`, {});
   const orderId: string | undefined = response.data?.orderId || response.data?.id;
 
   if (!orderId) {
@@ -751,22 +704,8 @@ export async function addOrderNote(orderId: string, notes: string): Promise<void
 
 export async function declineOffer(offerId: string): Promise<void> {
   logger.info('assignment', 'Declining assignment offer', { offerId });
-  try {
-    await api.post(`/api/v1/assignment-offers/${offerId}/decline`, {});
-  } catch (error: any) {
-    const status = error.response?.status;
-    const msg = error.response?.data?.message || error.response?.data?.error || '';
-
-    if (msg) {
-      throw new Error(msg);
-    }
-
-    if (status === 409) {
-      throw new Error('This offer is no longer available or already assigned.');
-    }
-
-    throw new Error('Failed to decline offer');
-  }
+  // Errors pass through unchanged so callers can read the HTTP status (409 = already gone).
+  await api.post(`/api/v1/assignment-offers/${offerId}/decline`, {});
 }
 
 export async function getAssignmentById(id: string): Promise<Assignment | undefined> {
@@ -817,16 +756,19 @@ export async function getAssignmentById(id: string): Promise<Assignment | undefi
   }
 }
 
-export async function startNavigation(id: string): Promise<Assignment> {
+/** Driver position sent with en-route / arrived / proof. Omitted when the phone has no fix. */
+export interface GeoPoint { lat: number; lng: number }
+
+export async function startNavigation(id: string, position?: GeoPoint | null): Promise<Assignment> {
   logger.info('assignment', 'Starting navigation', { id });
-  const response = await api.post<OrderDto>(`/api/v1/orders/${id}/en-route`, {});
+  const response = await api.post<OrderDto>(`/api/v1/orders/${id}/en-route`, position ?? {});
   logger.info('assignment', 'Navigation started', { id, status: response.data.status });
   return mapOrderDtoToAssignment(response.data);
 }
 
-export async function markArrived(id: string): Promise<Assignment> {
+export async function markArrived(id: string, position?: GeoPoint | null): Promise<Assignment> {
   logger.info('assignment', 'Marking as arrived', { id });
-  const response = await api.post<OrderDto>(`/api/v1/orders/${id}/arrived`, {});
+  const response = await api.post<OrderDto>(`/api/v1/orders/${id}/arrived`, position ?? {});
   logger.info('assignment', 'Arrived at destination', { id, status: response.data.status });
   return mapOrderDtoToAssignment(response.data);
 }
@@ -840,7 +782,8 @@ export async function startAssignment(id: string): Promise<Assignment> {
 
 export async function saveDeliveryProof(
   id: string,
-  proof: { proofPhotoUris?: string[]; signatureUri?: string; deliveryNotes?: string },
+  proof: { proofPhotoUris?: string[]; signatureUri?: string; deliveryNotes?: string; position?: GeoPoint | null },
+  idempotencyKey?: string,
 ): Promise<Assignment> {
   logger.info('assignment', 'Saving delivery proof', { id, hasPhotos: !!(proof.proofPhotoUris && proof.proofPhotoUris.length > 0), hasSignature: !!proof.signatureUri });
 
@@ -863,12 +806,16 @@ export async function saveDeliveryProof(
   if (proof.deliveryNotes) {
     formData.append('Notes', proof.deliveryNotes);
   }
-  formData.append('Lat', '0');
-  formData.append('Lng', '0');
+  // Only send a position we really have; 0,0 would be stored as the capture point.
+  if (proof.position) {
+    formData.append('Lat', String(proof.position.lat));
+    formData.append('Lng', String(proof.position.lng));
+  }
 
   await api.post<ProofOfDeliveryDto>(`/api/v1/orders/${id}/proof`, formData, {
     headers: {
       'Accept': 'application/json',
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       // DO NOT manually set Content-Type to multipart/form-data here, 
       // as it overrides the boundary generated by React Native.
     },
@@ -881,14 +828,20 @@ export async function saveDeliveryProof(
 export async function confirmPayment(
   id: string,
   payment: { paymentMode: PaymentMode; receivedAmount: number; referenceNumber?: string },
+  idempotencyKey?: string,
 ): Promise<Assignment> {
-  logger.info('assignment', 'Confirming payment', { id, ...payment });
-  await api.post(`/api/v1/orders/${id}/payment`, {
-    mode: PAYMENT_MODE_MAP[payment.paymentMode],
-    collectedAmount: payment.receivedAmount,
-    tipAmount: 0,
-    referenceNumber: payment.referenceNumber,
-  });
+  logger.info('assignment', 'Confirming payment', { id, mode: payment.paymentMode, amount: payment.receivedAmount });
+  // Body matches the backend's RecordPaymentRequest(Mode, CollectedAmount, ReferenceNo, TipAmount).
+  await api.post(
+    `/api/v1/orders/${id}/payment`,
+    {
+      mode: PAYMENT_MODE_MAP[payment.paymentMode],
+      collectedAmount: payment.receivedAmount,
+      tipAmount: 0,
+      referenceNo: payment.referenceNumber || null,
+    },
+    idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined,
+  );
   logger.info('assignment', 'Payment confirmed', { id, mode: payment.paymentMode, amount: payment.receivedAmount });
   return fetchOrderAsAssignment(id);
 }
@@ -927,21 +880,10 @@ export async function saveSalesDetail(
   logger.info('assignment', 'Saving sales detail', { id, ...detail });
   await api.put(`/api/v1/orders/${id}/sales-detail`, {
     meetingNotes: detail.meetingNotes,
-    outcome: detail.outcome,
+    outcome: detail.outcome || null,
     followUpDate: detail.followUpDate,
   });
   return fetchOrderAsAssignment(id);
-}
-
-export async function getChecklistTemplates(orderType: string): Promise<ChecklistTemplateItem[]> {
-  logger.info('assignment', 'Fetching checklist templates', { orderType });
-  try {
-    const response = await api.get<ChecklistTemplateItem[]>(`/api/v1/checklist-templates?orderType=${orderType}&activeOnly=true`);
-    return response.data || [];
-  } catch (e) {
-    logger.warn('assignment', `API fetch failed for checklist-templates: ${e}`);
-    throw e;
-  }
 }
 
 export async function getChecklist(id: string): Promise<ChecklistItem[]> {
@@ -983,9 +925,13 @@ export async function getReturnReasons(): Promise<ReturnReasonOption[]> {
   return (response.data || []).map((r) => ({ id: r.id, label: r.label }));
 }
 
-export async function completeAssignment(id: string): Promise<Assignment> {
+export async function completeAssignment(id: string, idempotencyKey?: string): Promise<Assignment> {
   logger.info('assignment', 'Completing assignment', { id });
-  const response = await api.post<OrderDto>(`/api/v1/orders/${id}/complete`, {});
+  const response = await api.post<OrderDto>(
+    `/api/v1/orders/${id}/complete`,
+    {},
+    idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined,
+  );
   logger.info('assignment', 'Assignment completed', { id, completedAt: response.data.completedAt });
   return mapOrderDtoToAssignment(response.data);
 }
@@ -1002,28 +948,30 @@ export async function acceptOrderByQrToken(token: string): Promise<QrAcceptRespo
   return response.data;
 }
 
-export async function updateOrderItems(
+/**
+ * Records the quantities the driver actually picked up.
+ * Drivers cannot edit order items (PATCH /orders/{id} is staff-only), so any line whose
+ * quantity differs from the order is written as one order note that staff can see.
+ * Returns false when nothing changed (no request is sent).
+ */
+export async function recordPickupQuantities(
   id: string,
-  items: { id: string; quantity: number }[]
-): Promise<Assignment> {
-  logger.info('assignment', 'Updating order items', { id, itemCount: items.length });
-  const response = await api.patch<OrderDto>(`/api/v1/orders/${id}`, {
-    items: items,
-  });
-  return mapOrderDtoToAssignment(response.data);
+  lines: { description: string; ordered: number; pickedUp: number }[],
+): Promise<boolean> {
+  const changed = lines.filter((l) => l.pickedUp !== l.ordered);
+  if (changed.length === 0) return false;
+  const text =
+    'Pickup quantities differ from the order:\n' +
+    changed.map((l) => `- ${l.description}: picked up ${l.pickedUp} (ordered ${l.ordered})`).join('\n');
+  logger.info('assignment', 'Recording pickup quantities', { id, changed: changed.length });
+  await api.post(`/api/v1/orders/${id}/notes`, { text });
+  return true;
 }
 
 export async function verifyOrderOtp(id: string, otp: string): Promise<Assignment> {
   logger.info('assignment', 'Verifying OTP', { id });
   const response = await api.post<OrderDto>(`/api/v1/orders/${id}/verify-otp`, { otp });
   logger.info('assignment', 'OTP verified', { id });
-  return mapOrderDtoToAssignment(response.data);
-}
-
-export async function cancelAssignment(id: string, reason: string): Promise<Assignment> {
-  logger.info('assignment', 'Cancelling assignment', { id, reason });
-  const response = await api.post<OrderDto>(`/api/v1/orders/${id}/cancel`, { reason });
-  logger.info('assignment', 'Assignment cancelled', { id });
   return mapOrderDtoToAssignment(response.data);
 }
 

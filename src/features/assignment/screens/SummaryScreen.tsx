@@ -11,7 +11,10 @@ import { radius, spacing, typography, colors, useTheme, FontFamily, FontSize } f
 
 import { useAssignment, useCompleteAssignment, useVerifyOrderOtp } from '@/hooks/useAssignments';
 import { safeRouter } from '@/shared/utils/navigation';
-import React, { useState } from 'react';
+import { toApiError } from '@/shared/utils/apiError';
+import { newIdempotencyKey } from '@/shared/utils/idempotency';
+import { describeMissingRequirement } from '@/features/assignment/constants/missingRequirements';
+import React, { useRef, useState } from 'react';
 import { TextInput } from 'react-native';
 
 function getAssignmentTypeIcon(type: string): keyof typeof MaterialIcons.glyphMap {
@@ -43,13 +46,23 @@ export function SummaryScreen() {
   const completeAssignment = useCompleteAssignment();
   const verifyOtp = useVerifyOrderOtp();
   const [otp, setOtp] = useState('');
+  // Set after 5 wrong codes (409 from the server): only the dispatcher can issue a new OTP.
+  const [otpLocked, setOtpLocked] = useState(false);
+  // One key per "complete" attempt, reused on retry so a lost response can't complete twice.
+  const completeKeyRef = useRef<string | null>(null);
 
   if (isLoading || !assignment) {
     return <ScreenLoader />;
   }
 
   const handleCompleteJob = async () => {
+    if (completeAssignment.isPending || verifyOtp.isPending) return;
+
     if (assignment.requiresDeliveryOtp && !assignment.deliveryOtpVerifiedAt) {
+      if (otpLocked) {
+        Toast.show({ type: 'error', text1: 'OTP locked', text2: 'Too many wrong codes. Call the dispatcher to issue a new OTP.' });
+        return;
+      }
       if (!otp || otp.length < 6) {
         Toast.show({ type: 'error', text1: 'OTP Required', text2: 'Please enter the 6-digit OTP provided by the customer.' });
         return;
@@ -58,59 +71,58 @@ export function SummaryScreen() {
         await verifyOtp.mutateAsync({ id: assignment.id, otp });
         Toast.show({ type: 'success', text1: 'OTP Verified' });
       } catch (e: any) {
-        Toast.show({ type: 'error', text1: 'Invalid OTP', text2: 'The OTP entered is incorrect.' });
+        const err = toApiError(e, 'Could not verify the OTP.');
+        if (err.isNetworkError) {
+          Toast.show({ type: 'error', text1: 'No connection', text2: 'The OTP was not checked. Try again when you have signal.' });
+        } else if (err.status === 409) {
+          // Locked after 5 wrong attempts.
+          setOtpLocked(true);
+          Toast.show({ type: 'error', text1: 'OTP locked', text2: 'Too many wrong codes. Call the dispatcher to issue a new OTP.' });
+        } else if (err.status === 400) {
+          const left = err.attemptsRemaining;
+          Toast.show({
+            type: 'error',
+            text1: 'Incorrect OTP',
+            text2: left !== undefined ? `${left} attempt${left === 1 ? '' : 's'} left.` : 'Please check the code with the customer.',
+          });
+        } else {
+          Toast.show({ type: 'error', text1: 'OTP not verified', text2: err.message });
+        }
         return;
       }
     }
 
     try {
-      await completeAssignment.mutateAsync(assignment.id);
+      if (!completeKeyRef.current) completeKeyRef.current = newIdempotencyKey();
+      await completeAssignment.mutateAsync(assignment.id, completeKeyRef.current);
+      completeKeyRef.current = null;
       router.replace({ pathname: '/assignment/[id]/complete', params: { id: assignment.id } });
     } catch (error: any) {
-      let errorMessage = error.response?.data?.error || error.response?.data?.message || 'An error occurred while saving.';
-
-      const missingReqs = error.response?.data?.details?.missingRequirements;
-      if (Array.isArray(missingReqs) && missingReqs.length > 0) {
-        // Find the first missing requirement to route back to
-        const req = missingReqs[0];
-
-        if (req.startsWith('checklist:')) {
-          const checklistId = req.split(':')[1];
-          const checklistItem = assignment.checklist?.find(c => c.id === checklistId);
-          Toast.show({ type: 'error', text1: 'Missing Requirement', text2: `Please complete checklist: "${checklistItem?.label || 'Item'}"` });
-          safeRouter.push({ pathname: '/assignment/[id]/checklist', params: { id: assignment.id } });
-          return;
-        } else if (req === 'photo' || req === 'signature') {
-          Toast.show({ type: 'error', text1: 'Missing Requirement', text2: 'Proof of Delivery is incomplete.' });
-          safeRouter.push({ pathname: '/assignment/[id]/proof', params: { id: assignment.id } });
-          return;
-        } else if (req === 'payment') {
-          Toast.show({ type: 'error', text1: 'Missing Requirement', text2: 'Payment collection is pending.' });
-          safeRouter.push({ pathname: '/assignment/[id]/payment', params: { id: assignment.id } });
-          return;
-        } else if (req === 'return_detail') {
-          Toast.show({ type: 'error', text1: 'Missing Requirement', text2: 'Return details are pending.' });
-          safeRouter.push({ pathname: '/assignment/[id]/return', params: { id: assignment.id } });
-          return;
-        } else if (req === 'service_detail') {
-          Toast.show({ type: 'error', text1: 'Missing Requirement', text2: 'Service details are pending.' });
-          safeRouter.push({ pathname: '/assignment/[id]/service', params: { id: assignment.id } });
-          return;
-        } else if (req === 'meetingNotes' || req === 'outcome' || req === 'sales_detail') {
-          Toast.show({ type: 'error', text1: 'Missing Requirement', text2: 'Sales details are pending.' });
-          safeRouter.push({ pathname: '/assignment/[id]/sales', params: { id: assignment.id } });
-          return;
-        }
-
-        errorMessage += `\nMissing: ${missingReqs.join(', ')}`;
+      const err = toApiError(error, 'An error occurred while saving.');
+      if (!err.isNetworkError) {
+        // The server answered, so this attempt is finished; a new tap is a new attempt.
+        completeKeyRef.current = null;
       }
 
-      Toast.show({ type: 'error', text1: 'Submission Failed', text2: errorMessage });
+      const missing = (err.missingRequirements ?? []).map((code) => describeMissingRequirement(code, assignment.checklist));
+      if (missing.length > 0) {
+        // Send the driver to the first step that still needs work.
+        const first = missing[0];
+        Toast.show({ type: 'error', text1: 'Cannot complete yet', text2: missing.map((m) => m.label).join('\n') });
+        if (first.screen !== 'summary') {
+          safeRouter.push({ pathname: `/assignment/[id]/${first.screen}`, params: { id: assignment.id } } as any);
+        }
+        return;
+      }
+
+      Toast.show({ type: 'error', text1: 'Submission Failed', text2: err.message });
     }
   };
 
   // Determine recap status
-  const proofCaptured = assignment.type !== 'sales_visit' && assignment.type !== 'inspection'; // Usually true if we reached here
+  // Proof row: shown for job types that collect proof; status comes from what the server has on record.
+  const showsProof = assignment.type !== 'sales_visit';
+  const proofOnServer = assignment.proofOfDelivery;
   const paymentCollected = assignment.receivedAmount !== undefined && assignment.receivedAmount > 0;
 
   return (
@@ -181,7 +193,7 @@ export function SummaryScreen() {
             </>
           )}
 
-          {proofCaptured && (
+          {showsProof && (
             <>
               <View style={styles.divider} />
               <TouchableOpacity
@@ -194,23 +206,25 @@ export function SummaryScreen() {
                 </View>
                 <View style={styles.recapTextContainer}>
                   <Text style={styles.recapLabel}>Proof of Delivery</Text>
-                  <Text style={styles.recapValue}>Captured</Text>
-                  {assignment.proofPhotoUris && assignment.proofPhotoUris.length > 0 && (
+                  <Text style={[styles.recapValue, !proofOnServer && { color: colors.danger }]}>
+                    {proofOnServer ? 'Saved' : 'Not saved yet'}
+                  </Text>
+                  {proofOnServer && proofOnServer.photoUrls.length > 0 && (
                     <View style={{ flexDirection: 'row', alignItems: 'flex-start', marginTop: 4 }}>
                       <Text style={{ fontSize: 12, color: colors.textSecondary, marginRight: 4 }}>•</Text>
                       <Text style={{ flex: 1, fontSize: 12, color: colors.textSecondary }}>Photo attached</Text>
                     </View>
                   )}
-                  {assignment.signatureUri && (
+                  {proofOnServer?.signatureUrl && (
                     <View style={{ flexDirection: 'row', alignItems: 'flex-start', marginTop: 4 }}>
                       <Text style={{ fontSize: 12, color: colors.textSecondary, marginRight: 4 }}>•</Text>
                       <Text style={{ flex: 1, fontSize: 12, color: colors.textSecondary }}>Signature attached</Text>
                     </View>
                   )}
-                  {assignment.deliveryNotes ? (
+                  {proofOnServer?.notes ? (
                     <View style={{ flexDirection: 'row', alignItems: 'flex-start', marginTop: 4 }}>
                       <Text style={{ fontSize: 12, color: colors.textSecondary, marginRight: 4 }}>•</Text>
-                      <Text style={{ flex: 1, fontSize: 12, color: colors.textSecondary }}>Notes: {assignment.deliveryNotes}</Text>
+                      <Text style={{ flex: 1, fontSize: 12, color: colors.textSecondary }}>Notes: {proofOnServer.notes}</Text>
                     </View>
                   ) : null}
                 </View>
@@ -305,7 +319,13 @@ export function SummaryScreen() {
               </View>
               <View style={styles.otpTextContainer}>
                 <Text style={styles.recapLabel}>OTP Verification Required</Text>
+                {otpLocked && (
+                  <Text style={{ color: colors.danger, marginTop: 4 }}>
+                    Too many wrong codes. Call the dispatcher to issue a new OTP.
+                  </Text>
+                )}
                 <TextInput
+                  editable={!otpLocked}
                   style={styles.otpInput}
                   placeholder="Enter 6-digit OTP"
                   placeholderTextColor={colors.textSecondary}
@@ -325,6 +345,7 @@ export function SummaryScreen() {
           label={assignment.requiresDeliveryOtp && !assignment.deliveryOtpVerifiedAt ? "Verify OTP & Complete" : "Complete Job"}
           onPress={handleCompleteJob}
           loading={completeAssignment.isPending || verifyOtp.isPending}
+          disabled={completeAssignment.isPending || verifyOtp.isPending}
         />
       </ScreenFooter>
     </View>

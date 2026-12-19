@@ -8,16 +8,18 @@ import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { Input } from '@/components/ui/Input';
 import { spacing, typography, radius, colors, useTheme } from '@/core/theme';
 
-import { useAssignment, useUpdateOrderItems } from '@/features/assignment/hooks/useAssignments';
+import { useAssignment } from '@/features/assignment/hooks/useAssignments';
+import { recordPickupQuantities } from '@/features/assignment/api/assignmentService';
+import { toApiError } from '@/shared/utils/apiError';
 import { MaterialIcons } from '@expo/vector-icons';
-import { ToastAndroid } from 'react-native';
+import Toast from 'react-native-toast-message';
 
 export function PickupItemsScreen() {
   const { colors } = useTheme();
   const styles = React.useMemo(() => useStyles(colors), [colors]);
   const { id } = useLocalSearchParams<{ id: string }>();
   const { data: assignment } = useAssignment(id as string);
-  const { mutateAsync: updateOrderItems, isPending } = useUpdateOrderItems();
+  const [isPending, setIsPending] = useState(false);
 
   // Store edited quantities keyed by item ID
   const [quantities, setQuantities] = useState<Record<string, number>>({});
@@ -40,24 +42,23 @@ export function PickupItemsScreen() {
     }));
   };
 
+  // Collected quantities that differ from the order are saved as an order note for staff
+  // (drivers can't edit order items). Unchanged quantities send nothing.
   const handleContinue = async () => {
+    if (isPending) return;
+    setIsPending(true);
     try {
-      const updatedItems = Object.entries(quantities).map(([itemId, quantity]) => ({
-        id: itemId,
-        quantity,
+      const lines = (assignment?.items ?? []).map((item) => ({
+        description: item.description,
+        ordered: item.quantity,
+        pickedUp: quantities[item.id] ?? item.quantity,
       }));
-
-      if (updatedItems.length > 0) {
-        await updateOrderItems({ id: id as string, items: updatedItems });
-      }
-
+      await recordPickupQuantities(id as string, lines);
       router.replace(`/assignment/${id}/proof`);
     } catch (e: any) {
-      if (e?.response?.status === 403 || e?.status === 403) {
-        router.replace(`/assignment/${id}/proof`);
-        return;
-      }
-      ToastAndroid.show('Failed to update items', ToastAndroid.SHORT);
+      Toast.show({ type: 'error', text1: 'Quantities not saved', text2: toApiError(e).message });
+    } finally {
+      setIsPending(false);
     }
   };
 
@@ -105,7 +106,7 @@ export function PickupItemsScreen() {
       </ScrollView>
 
       <ScreenFooter>
-        <Button label="Continue" onPress={handleContinue} loading={isPending} />
+        <Button label="Continue" onPress={handleContinue} loading={isPending} disabled={isPending} />
       </ScreenFooter>
     </SafeAreaView>
   );

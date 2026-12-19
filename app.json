@@ -19,14 +19,13 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSLocationWhenInUseUsageDescription": "SidhaHisab Field Operation uses your location to show your position on the map and calculate delivery routes.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "SidhaHisab Field Operation tracks your location in the background while you are on an active delivery so dispatch and customers can see your live position.",
         "NSCameraUsageDescription": "SidhaHisab Field Operation uses the camera to capture proof of delivery photos."
       }
     },
     "android": {
       "package": "com.sidhahisab.fieldoperation.app",
       "googleServicesFile": "./google-services.json",
-      "usesCleartextTraffic": true,
+      "usesCleartextTraffic": false,
       "adaptiveIcon": {
         "backgroundColor": "#4B13AB",
         "foregroundImage": "./assets/app-logo-padded.png"
@@ -37,7 +36,6 @@
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION",
         "CAMERA",
         "POST_NOTIFICATIONS"
       ],
@@ -48,9 +46,12 @@
       },
       "config": {
         "googleMaps": {
-          "apiKey": "YOUR_DUMMY_API_KEY_HERE_REPLACE_LATER"
+          "apiKey": ""
         }
-      }
+      },
+      "blockedPermissions": [
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -64,7 +65,8 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "SidhaHisab Field Operation uses the camera to capture proof of delivery photos."
+          "cameraPermission": "SidhaHisab Field Operation uses the camera to capture proof of delivery photos.",
+          "recordAudioAndroid": false
         }
       ],
       [
@@ -77,7 +79,8 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "SidhaHisab Field Operation uses your location to show your position on the map and calculate delivery routes.",
-          "locationAlwaysAndWhenInUsePermission": "SidhaHisab Field Operation tracks your location in the background during active deliveries."
+          "isAndroidBackgroundLocationEnabled": false,
+          "isIosBackgroundLocationEnabled": false
         }
       ],
       [

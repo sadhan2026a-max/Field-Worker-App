@@ -1,4 +1,4 @@
-import { configureStore, Middleware } from '@reduxjs/toolkit';
+import { combineReducers, configureStore, Middleware } from '@reduxjs/toolkit';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { authReducer } from '@/features/auth/redux/authSlice';
 import { assignmentReducer } from '@/features/assignment/redux/assignmentSlice';
@@ -24,7 +24,6 @@ const persistenceMiddleware: Middleware = (store) => (next) => (action) => {
     const isCacheRemoval =
       actionType === 'assignment/markOrderCancelled' ||
       actionType === 'assignment/removeAssignment' ||
-      actionType === 'assignment/cancelAssignment/fulfilled' ||
       actionType === 'assignment/releaseAssignment/fulfilled' ||
       actionType === 'assignment/releaseAssignment/rejected';
 
@@ -40,7 +39,7 @@ const persistenceMiddleware: Middleware = (store) => (next) => (action) => {
           };
       const identifiers = new Set([identity.id, identity.offerId, identity.code].filter(Boolean));
       const currentItems = state.assignment.items;
-      const stillPresent = currentItems.some((item) =>
+      const stillPresent = currentItems.some((item: any) =>
         [item.id, item.offerId, item.code].some((value) => value && identifiers.has(value))
       );
 
@@ -82,13 +81,30 @@ const persistenceMiddleware: Middleware = (store) => (next) => (action) => {
   return result;
 };
 
+const appReducer = combineReducers({
+  auth: authReducer,
+  assignment: assignmentReducer,
+  notification: notificationReducer,
+  wallet: walletReducer,
+});
+
+/**
+ * On logout every slice goes back to its initial state, so the next driver on this phone
+ * never sees the previous driver's orders, notifications, wallet or company branding.
+ * The auth slice handles logout itself (it records why the driver was signed out), and
+ * assignment.isHydrated is kept so the persistence middleware keeps working.
+ */
+const rootReducer: typeof appReducer = (state, action) => {
+  if (state && action.type === 'auth/logout/fulfilled') {
+    const wasHydrated = state.assignment?.isHydrated ?? false;
+    const next = appReducer({ auth: state.auth } as any, action);
+    return { ...next, assignment: { ...next.assignment, isHydrated: wasHydrated } };
+  }
+  return appReducer(state, action);
+};
+
 export const store = configureStore({
-  reducer: {
-    auth: authReducer,
-    assignment: assignmentReducer,
-    notification: notificationReducer,
-    wallet: walletReducer,
-  },
+  reducer: rootReducer,
   middleware: (getDefaultMiddleware) =>
     __DEV__
       ? getDefaultMiddleware().concat(persistenceMiddleware, reduxLoggerMiddleware)

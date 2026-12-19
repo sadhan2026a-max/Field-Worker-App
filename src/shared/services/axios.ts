@@ -1,9 +1,9 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
-import { logger } from './logger';
 import { SecureTokenStorage } from '@/core/services/secureStorage';
 
-export const API_BASE_URL = (process.env.EXPO_PUBLIC_BASE_URL || 'http://161.97.89.175:5091').replace(/\/$/, '');
+// Production API (HTTPS, behind Cloudflare + nginx). Each EAS build profile can point
+// elsewhere with EXPO_PUBLIC_BASE_URL (see eas.json); there is no plain-HTTP fallback.
+export const API_BASE_URL = (process.env.EXPO_PUBLIC_BASE_URL || 'https://fieldoperation.sidhahisab.com').replace(/\/$/, '');
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
@@ -13,6 +13,31 @@ export const api = axios.create({
   },
 });
 
+// ─── Log redaction (dev only) ─────────────────────────────────────────────────
+// Never print credentials or tokens, even in Metro output: screenshots and logcat get shared.
+
+const SECRET_KEYS = ['authorization', 'password', 'currentpassword', 'newpassword', 'pin', 'otp', 'refreshtoken', 'accesstoken', 'token'];
+
+function redact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact);
+  if (value && typeof value === 'object' && !(value instanceof FormData)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = SECRET_KEYS.includes(key.toLowerCase()) ? '***' : redact(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function bodyForLog(data: unknown): unknown {
+  if (data instanceof FormData) return '[multipart form data]';
+  if (typeof data === 'string') {
+    try { return redact(JSON.parse(data)); } catch { return '[text body]'; }
+  }
+  return redact(data);
+}
+
 api.interceptors.request.use(async (config) => {
   const token = await SecureTokenStorage.getItem('riderToken');
   if (token) {
@@ -20,54 +45,39 @@ api.interceptors.request.use(async (config) => {
   }
 
   if (__DEV__) {
-    const url = `${config.baseURL ?? ''}${config.url ?? ''}`;
-    const method = (config.method ?? 'get').toUpperCase();
     (config as any).metadata = { startTime: Date.now() };
-
-    const yellow = '\x1b[33m';
-    const reset = '\x1b[0m';
-
-    const logLines: string[] = [];
-    logLines.push(`\n╔╣ Request ║ ${method}`);
-    logLines.push(`║  ${url}`);
-    logLines.push(`╚══════════════════════════════════════════════════════════════════════════════════════════╝`);
-
-    if (config.headers) {
-      logLines.push(`╔ Headers`);
-      Object.entries(config.headers).forEach(([key, value]) => {
-        if (typeof value !== 'undefined') logLines.push(`╟ ${key}: ${value}`);
-      });
-      logLines.push(`╚══════════════════════════════════════════════════════════════════════════════════════════╝`);
-    }
-
-    if (config.params && Object.keys(config.params).length > 0) {
-      logLines.push(`╔ Params`);
-      Object.entries(config.params).forEach(([key, value]) => {
-        logLines.push(`╟ ${key}: ${value}`);
-      });
-      logLines.push(`╚══════════════════════════════════════════════════════════════════════════════════════════╝`);
-    }
-
-    if (config.data) {
-      logLines.push(`╔ Body`);
-      const bodyStr = JSON.stringify(config.data, null, 4);
-      bodyStr.split('\n').forEach(line => logLines.push(`║    ${line}`));
-      logLines.push(`╚══════════════════════════════════════════════════════════════════════════════════════════╝`);
-    }
-
-    console.log(logLines.map(line => `${yellow}${line}${reset}`).join('\n'));
+    const method = (config.method ?? 'get').toUpperCase();
+    console.log(`→ ${method} ${config.url ?? ''}`, {
+      params: config.params,
+      body: config.data ? bodyForLog(config.data) : undefined,
+    });
   }
-
   return config;
 });
 
-let refreshPromise: Promise<string> | null = null;
+// ─── Session handling ─────────────────────────────────────────────────────────
 
-async function clearSessionAndLogout(): Promise<void> {
-  await SecureTokenStorage.multiRemove(['riderToken', 'riderRefreshToken', 'riderId']);
-  const { store } = require('@/store');
-  const { logoutThunk } = require('@/features/auth/redux/authSlice');
-  store.dispatch(logoutThunk());
+/** Why the driver was signed out without pressing Logout; shown once on the login screen. */
+export type ForcedLogoutReason = 'session_invalidated' | 'session_expired';
+
+let refreshPromise: Promise<string> | null = null;
+let isLoggingOut = false;
+
+/**
+ * Signs the driver out after the server rejected the session. Runs once even when
+ * several requests fail at the same time.
+ */
+async function forceLogout(reason: ForcedLogoutReason): Promise<void> {
+  if (isLoggingOut) return;
+  isLoggingOut = true;
+  try {
+    const { store } = require('@/store');
+    const { logoutThunk } = require('@/features/auth/redux/authSlice');
+    // logoutThunk deregisters push first (needs the token), then clears everything.
+    await store.dispatch(logoutThunk({ reason }));
+  } finally {
+    isLoggingOut = false;
+  }
 }
 
 async function executeTokenRefresh(): Promise<string> {
@@ -83,32 +93,26 @@ async function executeTokenRefresh(): Promise<string> {
       }
 
       const base = (api.defaults.baseURL || API_BASE_URL).toString().replace(/\/$/, '');
-      const res = await axios.post(`${base}/api/v1/auth/refresh`, { refreshToken });
+      // Own timeout: a refresh that never answers must not leave every request waiting forever.
+      const res = await axios.post(`${base}/api/v1/auth/refresh`, { refreshToken }, { timeout: 15000 });
       const newAccessToken: string | undefined = res.data?.accessToken;
       const newRefreshToken: string | undefined = res.data?.refreshToken;
-
-      if (newAccessToken) {
-        await SecureTokenStorage.setItem('riderToken', newAccessToken);
-      }
-      if (newRefreshToken) {
-        await SecureTokenStorage.setItem('riderRefreshToken', newRefreshToken);
-      }
 
       if (!newAccessToken) {
         throw new Error('Refresh response did not include an access token');
       }
+      await SecureTokenStorage.setItem('riderToken', newAccessToken);
+      if (newRefreshToken) {
+        await SecureTokenStorage.setItem('riderRefreshToken', newRefreshToken);
+      }
       return newAccessToken;
     } catch (refreshError: any) {
-      const isNetworkErr =
-        !refreshError?.response ||
-        refreshError?.code === 'ECONNABORTED' ||
-        refreshError?.message?.includes('Network Error');
-      const isAuthRejection =
-        refreshError?.response?.status === 401 ||
-        refreshError?.response?.status === 403;
-
-      if (!isNetworkErr && isAuthRejection) {
-        await clearSessionAndLogout();
+      // Sign out only when the server rejected the refresh token (backend answers 400/401/403).
+      // No signal, timeouts and 5xx keep the session so the driver isn't logged out in the field.
+      const status = refreshError?.response?.status;
+      if (status === 400 || status === 401 || status === 403) {
+        // Not awaited: logout makes its own API calls, which must not wait on this refresh.
+        void forceLogout('session_expired');
       }
       throw refreshError;
     } finally {
@@ -135,27 +139,9 @@ api.interceptors.response.use(
   (response) => {
     if (__DEV__) {
       const { config } = response;
-      const url = `${config.baseURL ?? ''}${config.url ?? ''}`;
-      const method = (config.method ?? 'get').toUpperCase();
       const startTime = (config as any).metadata?.startTime;
       const timeMs = startTime ? Date.now() - startTime : '?';
-
-      const green = '\x1b[32m';
-      const reset = '\x1b[0m';
-
-      const logLines: string[] = [];
-      logLines.push(`\n╔╣ Response ║ ${method} ║ Status: ${response.status} ║ Time: ${timeMs} ms`);
-      logLines.push(`║  ${url}`);
-      logLines.push(`╚══════════════════════════════════════════════════════════════════════════════════════════╝`);
-
-      if (response.data) {
-        logLines.push(`╔ Body`);
-        const bodyStr = JSON.stringify(response.data, null, 4);
-        bodyStr.split('\n').forEach(line => logLines.push(`║    ${line}`));
-        logLines.push(`╚══════════════════════════════════════════════════════════════════════════════════════════╝`);
-      }
-
-      console.log(logLines.map(line => `${green}${line}${reset}`).join('\n'));
+      console.log(`← ${response.status} ${(config.method ?? 'get').toUpperCase()} ${config.url ?? ''} (${timeMs} ms)`);
     }
     return response;
   },
@@ -163,75 +149,23 @@ api.interceptors.response.use(
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean; _suppressLog?: boolean };
 
     if (__DEV__ && !originalRequest?._suppressLog) {
-      const failedUrl = `${originalRequest?.baseURL ?? ''}${originalRequest?.url ?? ''}`;
       const status = error.response?.status ?? 'NETWORK_ERROR';
-      const method = (originalRequest?.method ?? 'get').toUpperCase();
-      const startTime = (originalRequest as any)?.metadata?.startTime;
-      const timeMs = startTime ? Date.now() - startTime : '?';
-
-      const red = '\x1b[31m';
-      const reset = '\x1b[0m';
-
-      const logLines: string[] = [];
-      logLines.push(`\n╔╣ Error ║ ${method} ║ Status: ${status} ║ Time: ${timeMs} ms`);
-      logLines.push(`║  ${failedUrl}`);
-      logLines.push(`╚══════════════════════════════════════════════════════════════════════════════════════════╝`);
-
-      const errorData = error.response?.data ?? error.message;
-      if (errorData) {
-        logLines.push(`╔ Error Data`);
-        const bodyStr = typeof errorData === 'string' ? errorData : JSON.stringify(errorData, null, 4);
-        bodyStr.split('\n').forEach(line => logLines.push(`║    ${line}`));
-        logLines.push(`╚══════════════════════════════════════════════════════════════════════════════════════════╝`);
-      }
-
-      console.log(logLines.map(line => `${red}${line}${reset}`).join('\n'));
+      console.log(`✕ ${status} ${(originalRequest?.method ?? 'get').toUpperCase()} ${originalRequest?.url ?? ''}`, bodyForLog(error.response?.data ?? error.message));
     }
 
-
-    const isModifyingRequest = ['post', 'put', 'patch', 'delete'].includes(originalRequest?.method?.toLowerCase() || '');
-    const isReplay = (originalRequest as any)?._isReplay;
-    const isNetworkError = !error.response; // No response usually means no internet or server down
-
-    // We only want to queue assignment-related actions to avoid queuing things like login or fetch
-    const isAssignmentAction = originalRequest?.url && (originalRequest.url.includes('/assignment') || originalRequest.url.includes('/order'));
-
-    if (isNetworkError && isModifyingRequest && isAssignmentAction && !isReplay) {
-      try {
-        const { OfflineSyncService } = require('@/core/services/OfflineSyncService');
-        const { logger } = require('@/core/utils/logger');
-
-        let parsedData = originalRequest.data;
-        if (typeof parsedData === 'string') {
-          try { parsedData = JSON.parse(parsedData); } catch (e) { }
-        }
-
-        logger.info('network', `Network error on ${originalRequest.url}. Queuing for offline sync.`);
-
-        await OfflineSyncService.enqueueAction({
-          url: originalRequest.url || '',
-          method: originalRequest.method || 'post',
-          data: parsedData,
-          headers: originalRequest.headers,
-        });
-
-        // Reject so UI/Redux knows request failed instead of fake-success silent loss
-        return Promise.reject(error);
-      } catch (e) {
-        console.error('Failed to queue offline action', e);
-      }
-    }
+    // Note: there is deliberately no offline queue here. A failed action is reported to the
+    // screen as a failure (see shared/utils/apiError) so the driver retries it; proof, payment
+    // and complete carry an Idempotency-Key, so that retry can't record anything twice.
 
     const isAuthEndpoint =
       originalRequest?.url?.includes('/auth/login') ||
       originalRequest?.url?.includes('/auth/refresh') ||
-      originalRequest?.url?.includes('/auth/logout') ||
-      originalRequest?.url?.includes('/device-tokens');
+      originalRequest?.url?.includes('/auth/logout');
 
-    // Handle single-device policy: another device logged in, force logout immediately
+    // Single-device policy: another device logged in, so this session is over.
     const errorCode = (error.response?.data as any)?.details?.code;
     if (error.response?.status === 401 && errorCode === 'session_invalidated') {
-      await clearSessionAndLogout();
+      await forceLogout('session_invalidated');
       return Promise.reject(Object.assign(error, { _sessionInvalidated: true }));
     }
 

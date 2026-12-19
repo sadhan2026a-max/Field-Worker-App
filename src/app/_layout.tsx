@@ -1,5 +1,6 @@
 import { logger } from '@/core/utils/logger';
 import { initAuth, selectDriver, selectIsLoading } from '@/features/auth/redux/authSlice';
+import * as authService from '@/features/auth/api/authService';
 import { store } from '@/store';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { NotificationService, CHANNEL_NEW_ORDER, CHANNEL_CANCELLED } from '@/core/services/NotificationService';
@@ -51,15 +52,28 @@ class RootErrorBoundary extends Component<{ children: React.ReactNode }, ErrorBo
     logger.error('ErrorBoundary', 'componentDidCatch', { message: error.message, stack: error.stack, componentStack: info.componentStack });
   }
 
+  private restart = () => {
+    // Re-mount the app below this boundary (navigation state starts fresh).
+    this.setState({ hasError: false, error: null });
+  };
+
   render() {
     if (this.state.hasError) {
       return (
         <View style={errStyles.container}>
-          <Text style={errStyles.title}>🔴 Render Error</Text>
-          <ScrollView style={errStyles.scroll}>
-            <Text style={errStyles.message}>{this.state.error?.message}</Text>
-            <Text style={errStyles.stack}>{this.state.error?.stack}</Text>
-          </ScrollView>
+          <Text style={errStyles.title}>Something went wrong</Text>
+          <Text style={errStyles.body}>
+            The app hit a problem on this screen. Your saved work is kept. Tap below to continue.
+          </Text>
+          <Text style={errStyles.button} onPress={this.restart} accessibilityRole="button">
+            Restart app
+          </Text>
+          {__DEV__ && (
+            <ScrollView style={errStyles.scroll}>
+              <Text style={errStyles.message}>{this.state.error?.message}</Text>
+              <Text style={errStyles.stack}>{this.state.error?.stack}</Text>
+            </ScrollView>
+          )}
         </View>
       );
     }
@@ -68,11 +82,13 @@ class RootErrorBoundary extends Component<{ children: React.ReactNode }, ErrorBo
 }
 
 const errStyles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#1a0000', padding: 20, paddingTop: 60 },
-  title: { color: '#ff4444', fontSize: 18, fontWeight: 'bold', marginBottom: 12 },
-  scroll: { flex: 1 },
-  message: { color: '#ffaaaa', fontSize: 14, marginBottom: 12 },
-  stack: { color: '#888', fontSize: 11, lineHeight: 18 },
+  container: { flex: 1, backgroundColor: '#FFFFFF', padding: 24, paddingTop: 80 },
+  title: { color: '#111827', fontSize: 20, fontWeight: 'bold', marginBottom: 12 },
+  body: { color: '#4B5563', fontSize: 15, lineHeight: 22, marginBottom: 24 },
+  button: { color: '#FFFFFF', backgroundColor: '#2563EB', textAlign: 'center', paddingVertical: 14, borderRadius: 10, fontSize: 16, fontWeight: '600', overflow: 'hidden' },
+  scroll: { flex: 1, marginTop: 24 },
+  message: { color: '#B91C1C', fontSize: 13, marginBottom: 12 },
+  stack: { color: '#6B7280', fontSize: 11, lineHeight: 18 },
 });
 
 // ─── Bootstrap component ──────────────────────────────────────────────────────
@@ -138,6 +154,23 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
     },
     [claimAlertKey]
   );
+
+  // Order to open from a tapped notification; opened by the routing effect once the driver
+  // is signed in and inside the app (so it isn't overridden by the login redirect).
+  const pendingTapOrderIdRef = useRef<string | null>(null);
+  const handledTapIdsRef = useRef<Set<string>>(new Set());
+  const [tapVersion, setTapVersion] = useState(0);
+
+  const queueNotificationTap = useCallback((response: Notifications.NotificationResponse) => {
+    const tapId = response.notification.request.identifier;
+    if (handledTapIdsRef.current.has(tapId)) return;
+    handledTapIdsRef.current.add(tapId);
+    const data = response.notification.request.content.data;
+    const orderId = data?.orderId || data?.relatedOrderId;
+    if (!orderId) return;
+    pendingTapOrderIdRef.current = String(orderId);
+    setTapVersion((v) => v + 1);
+  }, []);
 
   const handleSignalROrderUpdated = useCallback(
     (event: OrderUpdatedEvent) => {
@@ -302,6 +335,10 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
     [dispatch, triggerOrderFeedback]
   );
 
+  // Push listeners are registered once; this ref always points at the current handler.
+  const orderEventHandlerRef = useRef(handleSignalROrderUpdated);
+  orderEventHandlerRef.current = handleSignalROrderUpdated;
+
   useEffect(() => {
     logger.info('bootstrap', '👋 SidhaHisab Rider starting up — dispatching initAuth');
 
@@ -360,137 +397,51 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
       const currentDriver = store.getState().auth.driver;
       if (!currentDriver?.id) return;
 
+      // The backend sends data.type and data.orderId on every push (PushNotificationService).
+      // Handle them exactly like the matching SignalR event, which checks the server before
+      // changing anything: no guessing from the title/body text, and no placeholder data is
+      // merged over an order the app already has.
       const notifType = String(data?.type || '').toLowerCase();
-      const titleStr = String(notification.request.content.title || '');
-      const bodyStr = String(notification.request.content.body || '');
-      const orderId = data?.relatedOrderId || data?.orderId || data?.assignmentId || data?.id;
-
-      const isCancellation =
-        notifType.includes('cancel') ||
-        titleStr.toLowerCase().includes('cancel') ||
-        bodyStr.toLowerCase().includes('cancel');
-
-      const orderCodeMatch = bodyStr.match(/ORD-[\w-]+/i);
-      const orderCode = orderCodeMatch ? orderCodeMatch[0] : (orderId ? String(orderId) : '');
+      const orderId = data?.orderId || data?.relatedOrderId;
       const notifId = notification.request.identifier;
-      const pushGuardKey = `push_${notifId || `${isCancellation ? 'cancel' : 'new'}_${orderCode || orderId || titleStr}`}`;
-      if (!claimAlertKey(pushGuardKey)) {
+      if (!claimAlertKey(`push_${notifId || `${notifType}_${orderId}`}`)) {
         return;
       }
 
       dispatch(fetchNotifications());
 
-      if (isCancellation) {
-        // Confirm the live server status before cancelling in Redux or showing the modal.
-        // A delayed/stale cancel push from an earlier expired 10s broadcast must not
-        // cancel an order that has since been re-broadcasted and accepted.
-        if (orderId) {
-          dispatch(fetchAssignmentById(String(orderId)))
-            .unwrap()
-            .then((assignment) => {
-              if (assignment?.status !== 'cancelled') {
-                logger.info('notification', `Ignoring stale cancellation for order ${orderId}; server status is ${assignment?.status}`);
-                return;
-              }
-
-              dispatch(markOrderCancelled(String(orderId)));
-              if (orderCode) dispatch(markOrderCancelled(orderCode));
-              dispatch(showCancelledAlert(orderCode));
-
-              triggerOrderFeedback(
-                'cancel',
-                titleStr || 'Order Cancelled',
-                bodyStr || `Order ${orderCode} has been cancelled`,
-                { ...data, orderNumber: orderCode || orderId }
-              );
-
-              setTimeout(() => {
-                dispatch(fetchAssignments());
-                dispatch(fetchWorkspaceSummary(currentDriver.id));
-              }, 2000);
-            })
-            .catch((err) => {
-              logger.warn('notification', `Could not confirm cancellation status for order ${orderId}`, err);
-            });
-        }
-
-      } else if (orderId) {
-        // ── NEW ORDER: show card on home screen INSTANTLY ────────────────────
-        const extractedCode = orderCode || String(orderId);
-        triggerOrderFeedback(
-          'new',
-          titleStr || 'New order assigned',
-          bodyStr || `Order ${extractedCode} is ready to accept`,
-          { ...data, orderNumber: extractedCode }
-        );
-
-        // Detect order type from notification title/body text
-        const bodyLower = bodyStr.toLowerCase();
-        const titleLower = titleStr.toLowerCase();
-        const detectedType = (
-          bodyLower.includes('pickup') || titleLower.includes('pickup') ? 'pickup' :
-            bodyLower.includes('return') || titleLower.includes('return') ? 'return' :
-              bodyLower.includes('installation') || titleLower.includes('installation') ? 'installation' :
-                bodyLower.includes('inspection') || titleLower.includes('inspection') ? 'inspection' :
-                  bodyLower.includes('service') || titleLower.includes('service') ? 'service_visit' :
-                    'delivery'
-        );
-
-        // 3. Dispatch a placeholder assignment IMMEDIATELY only if not already in Redux
-        const alreadyPresent = store.getState().assignment.items.some(
-          (i) => i.id === String(orderId) || i.code === extractedCode
-        );
-        if (!alreadyPresent) {
-          dispatch(addAssignment({
-            id: String(orderId),
-            offerId: String(orderId),
-            code: extractedCode,
-            type: detectedType as any,
-            status: 'pending',
-            customer: {
-              name: 'Customer',
-              phone: 'N/A',
-              address: 'order details available after acceptance',
-              location: { latitude: 0, longitude: 0 },
-            },
-            distanceKm: 0,
-            etaMinutes: 0,
-            itemCount: 0,
-            totalAmount: 0,
-            codAmount: 0,
-            createdAt: new Date().toISOString(),
-            items: [],
-          }));
-        }
-
-        // 4. Fetch real details in background — upsertAssignment will update
-        //    the placeholder with actual customer name, address, offerId etc.
-        await dispatch(fetchAssignmentById(String(orderId)));
-
-        // 5. Refresh summary
-        dispatch(fetchWorkspaceSummary(currentDriver.id));
-      } else {
-        // Other notifications: just refresh everything
+      if (!orderId) {
         dispatch(fetchAssignments());
         dispatch(fetchWorkspaceSummary(currentDriver.id));
+        return;
       }
+
+      const eventStatusByPushType: Record<string, string> = {
+        'assignment.offered': 'offered',
+        'assignment.reassigned': 'reassigned',
+        'order.cancelled': 'cancelled',
+        // 'order.updated' and anything unknown: just reload that order from the server.
+      };
+      orderEventHandlerRef.current({
+        orderId: String(orderId),
+        offerId: null,
+        orderNumber: '',
+        status: eventStatusByPushType[notifType] ?? 'updated',
+      });
     });
 
     const responseListener = NotificationService.addNotificationResponseReceivedListener((response) => {
-      const data = response.notification.request.content.data;
-      logger.info('notification', 'Notification clicked', {
-        actionId: response.actionIdentifier,
-        data: data
-      });
-
-      const orderId = data?.relatedOrderId || data?.orderId || data?.assignmentId || data?.id;
-      if (orderId) {
-        // Navigate to the assignment details screen. Small delay to ensure router is ready.
-        setTimeout(() => {
-          router.push({ pathname: '/assignment/[id]', params: { id: String(orderId) } });
-        }, 300);
-      }
+      logger.info('notification', 'Notification clicked', { actionId: response.actionIdentifier });
+      queueNotificationTap(response);
     });
+
+    // A tap on a notification while the app was closed starts the app without firing the
+    // listener above, so read that tap here. It is opened once the driver is signed in.
+    Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        if (response) queueNotificationTap(response);
+      })
+      .catch(() => {});
 
     return () => {
       Notifications.removeNotificationSubscription(notificationListener);
@@ -566,8 +517,22 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
       } else {
         router.replace('/(tabs)');
       }
+    } else if (driver && driver.hasPin && pendingTapOrderIdRef.current) {
+      // Signed in and inside the app: open the order from the tapped notification.
+      const orderId = pendingTapOrderIdRef.current;
+      pendingTapOrderIdRef.current = null;
+      router.push({ pathname: '/assignment/[id]', params: { id: orderId } });
     }
-  }, [driver, isLoading, segments]);
+  }, [driver, isLoading, segments, tapVersion]);
+
+  // FCM can rotate this phone's push token; register the new one so offers keep arriving.
+  useEffect(() => {
+    if (!driver?.id) return;
+    const subscription = Notifications.addPushTokenListener((token) => {
+      authService.registerDeviceToken(String(token.data)).catch(() => {});
+    });
+    return () => subscription.remove();
+  }, [driver?.id]);
 
   return (
     <>

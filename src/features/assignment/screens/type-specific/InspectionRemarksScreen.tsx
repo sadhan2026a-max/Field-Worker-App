@@ -10,16 +10,32 @@ import { Input } from '@/components/ui/Input';
 import { spacing, typography, colors, useTheme } from '@/core/theme';
 
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
-// Assuming we'll add an API hook for saving this, but we'll mock it for now
-import { saveReturnDetail } from '@/features/assignment/api/assignmentService';
+import { addOrderNote } from '@/features/assignment/api/assignmentService';
+import Toast from 'react-native-toast-message';
+import { toApiError } from '@/shared/utils/apiError';
 
 export function InspectionRemarksScreen() {
   const { colors } = useTheme();
   const styles = React.useMemo(() => useStyles(colors), [colors]);
   const { id } = useLocalSearchParams<{ id: string }>();
   const [remarks, setRemarks] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
+  // Remarks are saved as an order note (POST /orders/{id}/notes) so staff can read them.
   const handleComplete = async () => {
+    if (isSaving) return;
+    const text = remarks.trim();
+    if (text) {
+      setIsSaving(true);
+      try {
+        await addOrderNote(id as string, `Inspection remarks: ${text}`);
+      } catch (error) {
+        Toast.show({ type: 'error', text1: 'Remarks not saved', text2: toApiError(error).message });
+        return;
+      } finally {
+        setIsSaving(false);
+      }
+    }
     safeRouter.push({ pathname: '/assignment/[id]/summary', params: { id: id as string } });
   };
 
@@ -43,7 +59,7 @@ export function InspectionRemarksScreen() {
       </View>
 
       <ScreenFooter>
-        <Button label="Continue to Complete" onPress={handleComplete} />
+        <Button label="Continue to Complete" onPress={handleComplete} loading={isSaving} disabled={isSaving} />
       </ScreenFooter>
     </SafeAreaView>
   );

@@ -80,3 +80,28 @@ export function calculateDistanceKm(loc1: Coordinates | null, loc2: Coordinates 
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)); 
   return Number((R * c).toFixed(1));
 }
+
+/**
+ * The driver's position to attach to en-route / arrived / proof, or null.
+ * Never shows a permission prompt and never waits more than `timeoutMs`,
+ * so a missing GPS fix can't block the driver's action.
+ */
+export async function getPositionForUpload(timeoutMs = 5000): Promise<{ lat: number; lng: number } | null> {
+  try {
+    const { status } = await Location.getForegroundPermissionsAsync();
+    if (status !== 'granted') return null;
+
+    // A fix from the last 2 minutes is good enough and returns instantly.
+    const lastKnown = await Location.getLastKnownPositionAsync({ maxAge: 120000 });
+    if (lastKnown) return { lat: lastKnown.coords.latitude, lng: lastKnown.coords.longitude };
+
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
+    const current = await Promise.race([
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+      timeout,
+    ]);
+    return current ? { lat: current.coords.latitude, lng: current.coords.longitude } : null;
+  } catch {
+    return null;
+  }
+}

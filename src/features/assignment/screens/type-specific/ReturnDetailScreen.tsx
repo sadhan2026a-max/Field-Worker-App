@@ -12,6 +12,8 @@ import { spacing, typography, colors, useTheme } from '@/core/theme';
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { getReturnReasons, saveReturnDetail } from '@/features/assignment/api/assignmentService';
 import { ReturnReasonOption } from '@/features/assignment/types/Assignment';
+import Toast from 'react-native-toast-message';
+import { toApiError } from '@/shared/utils/apiError';
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
 import { selectCompletionRequirements } from '@/features/assignment/redux/assignmentSlice';
 
@@ -28,12 +30,13 @@ export function ReturnDetailScreen() {
   const [selectedReasonId, setSelectedReasonId] = useState<string>(assignment?.returnDetail?.returnReasonOptionId || '');
   const [conditionNotes, setConditionNotes] = useState<string>(assignment?.returnDetail?.conditionNotes || '');
   const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    getReturnReasons().then((data) => {
-      setReasons(data);
-      setIsLoading(false);
-    });
+    getReturnReasons()
+      .then((data) => setReasons(data))
+      .catch((error) => Toast.show({ type: 'error', text1: 'Return reasons not loaded', text2: toApiError(error).message }))
+      .finally(() => setIsLoading(false));
   }, []);
 
   const dispatch = useAppDispatch();
@@ -57,7 +60,16 @@ export function ReturnDetailScreen() {
 
   const handleContinue = async () => {
     if (requiresReturnReason && !selectedReasonId) return;
-    await saveReturnDetail(id as string, { returnReasonOptionId: selectedReasonId, conditionNotes });
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await saveReturnDetail(id as string, { returnReasonOptionId: selectedReasonId, conditionNotes });
+    } catch (error) {
+      Toast.show({ type: 'error', text1: 'Return details not saved', text2: toApiError(error).message });
+      return;
+    } finally {
+      setIsSubmitting(false);
+    }
     safeRouter.push({ pathname: '/assignment/[id]/proof', params: { id: id as string } });
   };
 
@@ -125,7 +137,8 @@ export function ReturnDetailScreen() {
         <Button
           label="Continue to Proof"
           onPress={handleContinue}
-          disabled={requiresReturnReason && !selectedReasonId}
+          loading={isSubmitting}
+          disabled={(requiresReturnReason && !selectedReasonId) || isSubmitting}
         />
       </ScreenFooter>
     </SafeAreaView>

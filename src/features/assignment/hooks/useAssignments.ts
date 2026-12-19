@@ -22,9 +22,7 @@ import {
   declineOffer as declineOfferThunk,
   startNavigation as startNavigationThunk,
   markArrived as markArrivedThunk,
-  updateOrderItems as updateOrderItemsThunk,
   verifyOrderOtp as verifyOrderOtpThunk,
-  cancelAssignment as cancelAssignmentThunk,
   releaseAssignment as releaseAssignmentThunk,
   restoreAssignments,
   restoreWorkspaceSummary,
@@ -211,7 +209,7 @@ export function useSaveDeliveryProof() {
 
   return {
     isPending,
-    mutateAsync: (params: { id: string; proofPhotoUris?: string[]; signatureUri?: string; deliveryNotes?: string }) =>
+    mutateAsync: (params: { id: string; proofPhotoUris?: string[]; signatureUri?: string; deliveryNotes?: string; idempotencyKey?: string }) =>
       dispatch(saveDeliveryProofThunk(params)).unwrap(),
   };
 }
@@ -222,19 +220,8 @@ export function useConfirmPayment() {
 
   return {
     isPending,
-    mutateAsync: (params: { id: string; paymentMode: PaymentMode; receivedAmount: number; referenceNumber?: string }) =>
+    mutateAsync: (params: { id: string; paymentMode: PaymentMode; receivedAmount: number; referenceNumber?: string; idempotencyKey?: string }) =>
       dispatch(confirmPaymentThunk(params)).unwrap(),
-  };
-}
-
-export function useUpdateOrderItems() {
-  const dispatch = useAppDispatch();
-  const isPending = useAppSelector(selectIsMutating);
-
-  return {
-    isPending,
-    mutateAsync: (params: { id: string; items: { id: string; quantity: number }[] }) =>
-      dispatch(updateOrderItemsThunk(params)).unwrap(),
   };
 }
 
@@ -255,8 +242,8 @@ export function useCompleteAssignment() {
 
   return {
     isPending,
-    mutateAsync: async (id: string) => {
-      const result = await dispatch(completeAssignmentThunk(id)).unwrap();
+    mutateAsync: async (id: string, idempotencyKey?: string) => {
+      const result = await dispatch(completeAssignmentThunk({ id, idempotencyKey })).unwrap();
       // Clear notification badge for this order locally and on the server
       const payload = { orderId: result.id, offerId: result.offerId, orderNumber: result.code };
       dispatch(markRelatedNotificationsRead(payload));
@@ -309,22 +296,6 @@ export function useDeclineOffer() {
       const result = await dispatch(declineOfferThunk(id)).unwrap();
       // Clear notification badge for this order locally and on the server
       const payload = { orderId: id, offerId: id }; // id might be the offer id
-      dispatch(markRelatedNotificationsRead(payload));
-      dispatch(markRelatedNotificationsAsReadThunk(payload));
-      return result;
-    },
-  };
-}
-
-export function useCancelAssignment() {
-  const dispatch = useAppDispatch();
-  const isPending = useAppSelector(selectIsMutating);
-
-  return {
-    isPending,
-    mutateAsync: async (params: { id: string; reason: string }) => {
-      const result = await dispatch(cancelAssignmentThunk(params)).unwrap();
-      const payload = { orderId: result.id, offerId: result.offerId, orderNumber: result.code };
       dispatch(markRelatedNotificationsRead(payload));
       dispatch(markRelatedNotificationsAsReadThunk(payload));
       return result;

@@ -45,6 +45,21 @@ function formatAssignmentType(type: string) {
     .join(' ');
 }
 
+// How many days back to load history from (the API filters by creation date).
+const HISTORY_LOOKBACK_DAYS = 7;
+
+/** When the order finished: completedAt / cancelledAt, else createdAt for old cached rows. */
+function finishedAt(a: { completedAt?: string; cancelledAt?: string | null; createdAt: string }): string {
+  return a.completedAt || a.cancelledAt || a.createdAt;
+}
+
+/** True when the ISO time falls on today's date on this phone. */
+function isToday(iso: string): boolean {
+  const d = new Date(iso);
+  const now = new Date();
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+}
+
 export function AssignmentsScreen() {
   const { colors, isDark } = useTheme();
   const styles = React.useMemo(() => useStyles(colors, isDark), [colors, isDark]);
@@ -70,13 +85,16 @@ export function AssignmentsScreen() {
 
   const loadHistory = useCallback(async (showShimmer = true) => {
     try {
-      const startOfToday = new Date();
-      startOfToday.setHours(0, 0, 0, 0);
+      // The API's date filter is on the order's creation date, but an order created earlier
+      // can be completed today. Load the last 7 days and keep what finished today (below).
+      const historyFrom = new Date();
+      historyFrom.setHours(0, 0, 0, 0);
+      historyFrom.setDate(historyFrom.getDate() - HISTORY_LOOKBACK_DAYS);
 
       if (showShimmer) setHistoryLoading(true);
 
-      // Authoritative: today's completed + cancelled straight from the orders API (paged)
-      const apiHistory = await assignmentService.getOrderHistory({ from: startOfToday.toISOString() });
+      // Authoritative: completed + cancelled straight from the orders API (paged)
+      const apiHistory = await assignmentService.getOrderHistory({ from: historyFrom.toISOString() });
       setHistoryAssignments(apiHistory);
 
       // Cache for instant/offline display (merge — never drop older history)
@@ -84,13 +102,9 @@ export function AssignmentsScreen() {
         await assignmentService.saveLifetimeHistory(driver.id, apiHistory);
       }
     } catch (e) {
-      // Offline / API failure: fall back to today's cached terminal history
+      // Offline / API failure: fall back to cached terminal history (filtered to today below)
       if (driver?.id) {
-        const startMs = new Date();
-        startMs.setHours(0, 0, 0, 0);
-        const cached = (await assignmentService.getLifetimeHistory(driver.id)).filter(
-          (a) => new Date(a.createdAt).getTime() >= startMs.getTime(),
-        );
+        const cached = await assignmentService.getLifetimeHistory(driver.id);
         if (cached.length > 0) setHistoryAssignments(cached);
       }
     } finally {
@@ -116,16 +130,12 @@ export function AssignmentsScreen() {
     setIsRefreshing(false);
   };
 
-  const todayStr = new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-
-  // Filter out dummy/ghost assignments and ONLY keep today's assignments
-  const validAssignments = (assignments ?? []).filter((a) =>
-    a.code !== 'N/A' &&
-    new Date(a.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) === todayStr
-  );
+  // Active orders: every live order, whatever day it was created (an order from yesterday
+  // that is in progress today must show). Ghost placeholder rows are dropped.
+  const validAssignments = (assignments ?? []).filter((a) => a.code !== 'N/A');
+  // History: orders that were completed / cancelled today (by when they finished, not when created).
   const validHistoryAssignments = (historyAssignments ?? []).filter((a) =>
-    a.code !== 'N/A' &&
-    new Date(a.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) === todayStr
+    a.code !== 'N/A' && isToday(finishedAt(a))
   );
 
   const activeStatuses = ['pending', 'accepted', 'en_route', 'arrived', 'in_progress'];
@@ -140,11 +150,11 @@ export function AssignmentsScreen() {
   // counts don't flicker between a stale cache and the API.
   const completedAssignments = validHistoryAssignments
     .filter((a) => a.status === 'completed')
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    .sort((a, b) => new Date(finishedAt(b)).getTime() - new Date(finishedAt(a)).getTime());
 
   const cancelledAssignments = validHistoryAssignments
     .filter((a) => a.status === 'cancelled')
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    .sort((a, b) => new Date(finishedAt(b)).getTime() - new Date(finishedAt(a)).getTime());
 
   const displayCompletedCount = completedAssignments.length;
   const displayCancelledCount = cancelledAssignments.length;

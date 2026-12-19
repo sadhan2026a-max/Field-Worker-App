@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
+import { toApiError } from '@/shared/utils/apiError';
 
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -45,9 +46,13 @@ export function ScanQrScreen() {
   const [preview, setPreview] = useState<QrOrderSummaryDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const hasScannedRef = useRef(false);
+  // The camera keeps seeing the same code after a failure; ignore that code until the
+  // driver resets (or shows a different code), so it isn't looked up again and again.
+  const lastFailedTokenRef = useRef<string | null>(null);
 
   const resetToScanning = useCallback(() => {
     hasScannedRef.current = false;
+    lastFailedTokenRef.current = null;
     setToken(null);
     setPreview(null);
     setError(null);
@@ -56,9 +61,10 @@ export function ScanQrScreen() {
 
   const onBarcodeScanned = useCallback(async (result: BarcodeScanningResult) => {
     if (hasScannedRef.current) return;
+    const scannedToken = extractToken(result.data);
+    if (scannedToken === lastFailedTokenRef.current) return;
     hasScannedRef.current = true;
 
-    const scannedToken = extractToken(result.data);
     setToken(scannedToken);
     setStatus('loading');
     setError(null);
@@ -68,9 +74,11 @@ export function ScanQrScreen() {
       setPreview(summary);
       setStatus('previewing');
     } catch (e: any) {
-      const message = e?.response?.status === 404
+      const err = toApiError(e, 'Could not read this order. Please try again.');
+      const message = err.status === 404
         ? 'This QR code is invalid or has expired.'
-        : 'Could not read this order. Please try again.';
+        : err.message;
+      lastFailedTokenRef.current = scannedToken;
       setError(message);
       setStatus('scanning');
       hasScannedRef.current = false;
@@ -111,12 +119,10 @@ export function ScanQrScreen() {
       refetchAssignments();
       router.replace({ pathname: '/assignment/[id]', params: { id: result.orderId } });
     } catch (e: any) {
-      let message = e?.response?.data?.message || e?.response?.data?.error;
-      if (!message) {
-        message = e?.response?.status === 409
-          ? 'This order is no longer available or already assigned.'
-          : 'Failed to assign this order. Please try again.';
-      }
+      const err = toApiError(e, 'Failed to assign this order. Please try again.');
+      const message = err.status === 409 && !err.message
+        ? 'This order is no longer available or already assigned.'
+        : err.message;
       Toast.show({ type: 'error', text1: message });
       resetToScanning();
     }
@@ -207,6 +213,9 @@ export function ScanQrScreen() {
         {error && status === 'scanning' && (
           <View style={styles.errorBanner}>
             <Text style={styles.errorText}>{error}</Text>
+            <Pressable onPress={resetToScanning} hitSlop={8}>
+              <Text style={[styles.errorText, { fontWeight: '700', marginTop: 6, textDecorationLine: 'underline' }]}>Scan again</Text>
+            </Pressable>
           </View>
         )}
       </SafeAreaView>

@@ -229,6 +229,7 @@ export function AssignmentDetailScreen() {
   };
 
   const onAccept = async () => {
+    if (actionType !== null || acceptOffer.isPending || declineOffer.isPending) return;
     setActionType('accept');
     try {
       await acceptOffer.mutateAsync(assignment.offerId ?? assignment.id);
@@ -245,6 +246,7 @@ export function AssignmentDetailScreen() {
   };
 
   const handleConfirmDecline = async () => {
+    if (actionType !== null || acceptOffer.isPending || declineOffer.isPending) return;
     setActionType('decline');
     try {
       await declineOffer.mutateAsync(assignment.offerId ?? assignment.id);
@@ -272,7 +274,7 @@ export function AssignmentDetailScreen() {
       router.back();
     } catch (error: any) {
       const errMsg = String(error?.message || '');
-      if (errMsg.includes('not assigned') || errMsg.includes('403')) {
+      if (error?.status === 403 || error?.status === 404 || errMsg.includes('not assigned')) {
         Toast.show({ type: 'info', text1: 'Order already cancelled or reassigned by admin' });
         setCancelReasonText('');
         setCancelModalVisible(false);
@@ -342,8 +344,8 @@ export function AssignmentDetailScreen() {
           safeRouter.push({ pathname: '/assignment/[id]/proof', params: { id: assignment.id } });
       }
     } catch (error: any) {
-      const errMsg = String(error?.message || error?.response?.data?.error || '');
-      if (errMsg.includes('not assigned') || errMsg.includes('403')) {
+      const errMsg = String(error?.message || '');
+      if (error?.status === 403 || errMsg.includes('not assigned')) {
         const latestAssignment = await refetch().catch(() => undefined);
         if (latestAssignment?.status === 'cancelled') {
           Toast.show({
@@ -366,7 +368,8 @@ export function AssignmentDetailScreen() {
         }
         return;
       }
-      Toast.show({ type: 'error', text1: 'Action failed. Please try again.' });
+      // Show the real reason (e.g. "No internet connection..." or the server's message).
+      Toast.show({ type: 'error', text1: 'Action failed', text2: errMsg || 'Please try again.' });
     }
   };
 
@@ -567,14 +570,14 @@ export function AssignmentDetailScreen() {
                   label="Decline"
                   onPress={onDecline}
                   loading={actionType === 'decline' && declineOffer.isPending}
-                  disabled={actionType === 'accept' && acceptOffer.isPending}
+                  disabled={actionType !== null}
                   style={{ flex: 1, borderColor: colors.danger, backgroundColor: colors.danger }}
                 />
                 <Button
                   label="Accept Offer"
                   onPress={onAccept}
                   loading={actionType === 'accept' && acceptOffer.isPending}
-                  disabled={actionType === 'decline' && declineOffer.isPending}
+                  disabled={actionType !== null}
                   style={{ flex: 1, backgroundColor: colors.primary, borderColor: colors.primary }}
                 />
               </View>

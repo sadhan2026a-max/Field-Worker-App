@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { MaterialIcons } from '@expo/vector-icons';
 import { StyleSheet, Text, View, Platform, Pressable, Linking, ActivityIndicator, Modal } from 'react-native';
 import { router } from 'expo-router';
@@ -9,6 +9,7 @@ import { Assignment } from '@/domain/entities/Assignment';
 import { DistanceDisplay } from '@/features/assignment/components';
 import { useCurrentLocation } from '@/shared/utils/location';
 import { useAcceptOffer, useDeclineOffer } from '@/features/assignment/hooks/useAssignments';
+import { useSecondsUntil, formatCountdown } from '@/features/assignment/hooks/useSecondsUntil';
 import { externalMapsUrl } from '@/shared/services/maps';
 import { getOverviewTheme, OverviewThemePalette } from './overviewTheme';
 
@@ -68,8 +69,15 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
   const declineOffer = useDeclineOffer();
   const [actionType, setActionType] = useState<'accept' | 'decline' | null>(null);
   const [showDeclineModal, setShowDeclineModal] = useState(false);
+  // Blocks a second tap before React re-renders the disabled button.
+  const actionInFlightRef = useRef(false);
+  const isBusy = acceptOffer.isPending || declineOffer.isPending || actionType !== null;
+  const secondsLeft = useSecondsUntil(assignment.status === 'pending' ? assignment.offerExpiresAt : undefined);
+  const isExpired = secondsLeft !== null && secondsLeft <= 0;
 
   const onAccept = async () => {
+    if (actionInFlightRef.current || isExpired) return;
+    actionInFlightRef.current = true;
     setActionType('accept');
     try {
       await acceptOffer.mutateAsync(assignment.offerId ?? assignment.id);
@@ -78,6 +86,7 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
       Toast.show({ type: 'info', text1: error?.message || 'Failed to accept offer' });
     } finally {
       setActionType(null);
+      actionInFlightRef.current = false;
     }
   };
 
@@ -86,6 +95,8 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
   };
 
   const handleConfirmDecline = async () => {
+    if (actionInFlightRef.current) return;
+    actionInFlightRef.current = true;
     setActionType('decline');
     try {
       await declineOffer.mutateAsync(assignment.offerId ?? assignment.id);
@@ -95,6 +106,7 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
       Toast.show({ type: 'info', text1: error?.message || 'Failed to decline offer' });
     } finally {
       setActionType(null);
+      actionInFlightRef.current = false;
     }
   };
 
@@ -287,10 +299,16 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
 
         {/* ─── Primary Action CTA Section ─── */}
         {assignment.status === 'pending' ? (
+          <View>
+          {secondsLeft !== null && (
+            <Text style={{ textAlign: 'center', marginBottom: 8, color: isExpired ? '#DC2626' : colors.textSecondary }}>
+              {isExpired ? 'This offer has expired' : `Offer expires in ${formatCountdown(secondsLeft)}`}
+            </Text>
+          )}
           <View style={styles.dualActionRow}>
             <Pressable
               onPress={onDecline}
-              disabled={actionType === 'accept' && acceptOffer.isPending}
+              disabled={isBusy}
               style={({ pressed }) => [styles.declineBtn, pressed && { opacity: 0.85 }]}
             >
               {actionType === 'decline' && declineOffer.isPending ? (
@@ -302,8 +320,8 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
 
             <Pressable
               onPress={onAccept}
-              disabled={actionType === 'decline' && declineOffer.isPending}
-              style={styles.acceptBtnWrapper}
+              disabled={isBusy || isExpired}
+              style={[styles.acceptBtnWrapper, (isBusy || isExpired) && { opacity: 0.6 }]}
             >
               <LinearGradient
                 colors={isDark ? ['#10B981', '#059669'] : [palette.headerPrimary, palette.headerPrimary]}
@@ -316,6 +334,7 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
                 </Text>
               </LinearGradient>
             </Pressable>
+          </View>
           </View>
         ) : (
           <Pressable onPress={onStart} style={styles.primaryCtaWrapper}>
