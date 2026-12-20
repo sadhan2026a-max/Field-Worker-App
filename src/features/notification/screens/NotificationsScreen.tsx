@@ -5,9 +5,10 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { fetchNotifications, markAsRead, selectNotifications, selectIsLoadingNotifications } from '../redux/notificationSlice';
-import { colors, spacing, FontFamily, palette } from '@/core/theme';
+import { spacing, FontFamily, palette, typography } from '@/core/theme';
+import { useTheme } from '@/core/theme';
 import { NotificationDto } from '../types/Notification';
-// import { formatDistanceToNow } from 'date-fns';
+import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 
 const timeAgo = (dateString: string) => {
   const date = new Date(dateString);
@@ -24,6 +25,8 @@ const timeAgo = (dateString: string) => {
 };
 
 export function NotificationsScreen() {
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => useStyles(colors), [colors]);
   const dispatch = useAppDispatch();
   const notifications = useAppSelector(selectNotifications);
   const isLoading = useAppSelector(selectIsLoadingNotifications);
@@ -43,18 +46,26 @@ export function NotificationsScreen() {
     if (!notification.readAt) {
       dispatch(markAsRead(notification.id));
     }
-    
+
     if (notification.relatedOrderId) {
       router.push({ pathname: '/assignment/[id]', params: { id: notification.relatedOrderId } });
     }
   };
 
+  const hasUnread = notifications.some(n => !n.readAt);
+
+  const handleMarkAllAsRead = () => {
+    notifications.filter(n => !n.readAt).forEach(n => {
+      dispatch(markAsRead(n.id));
+    });
+  };
+
   const renderItem = ({ item }: { item: NotificationDto }) => {
     const isUnread = !item.readAt;
-    
+
     return (
-      <Pressable 
-        style={[styles.notificationCard, isUnread && styles.unreadCard]} 
+      <Pressable
+        style={[styles.notificationCard, isUnread && styles.unreadCard]}
         onPress={() => handleNotificationPress(item)}
       >
         <View style={styles.iconContainer}>
@@ -62,7 +73,7 @@ export function NotificationsScreen() {
             <MaterialIcons name="notifications" size={20} color={isUnread ? palette.white : colors.textSecondary} />
           </View>
         </View>
-        
+
         <View style={styles.contentContainer}>
           <View style={styles.headerRow}>
             <Text style={[styles.title, isUnread && styles.unreadTitle]} numberOfLines={1}>
@@ -76,7 +87,7 @@ export function NotificationsScreen() {
             {item.message}
           </Text>
         </View>
-        
+
         {isUnread && <View style={styles.unreadDot} />}
       </Pressable>
     );
@@ -84,13 +95,24 @@ export function NotificationsScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
+      <AppStatusBar />
+      {/* Header */}
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backButton}>
-          <MaterialIcons name="arrow-back" size={24} color={colors.textPrimary} />
-        </Pressable>
-        <Text style={styles.headerTitle}>Notifications</Text>
-        <View style={{ width: 40 }} />
+        <View style={styles.headerLeft}>
+          <Pressable onPress={() => router.back()} style={styles.backButton}>
+            <MaterialIcons name="arrow-back" size={24} color={colors.textPrimary} />
+          </Pressable>
+          <Text style={styles.headerTitle}>Notifications</Text>
+        </View>
+
+        {hasUnread && (
+          <Pressable onPress={handleMarkAllAsRead} style={styles.markAllReadButton}>
+            <MaterialIcons name="checklist" size={20} color={colors.primary} />
+            <Text style={styles.markAllReadText}>Mark as read</Text>
+          </Pressable>
+        )}
       </View>
+
 
       {isLoading && !refreshing && notifications.length === 0 ? (
         <View style={styles.centerContainer}>
@@ -118,7 +140,7 @@ export function NotificationsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = (colors: any) => StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.background,
@@ -133,13 +155,29 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
+  headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   backButton: {
     padding: spacing.xs,
+    marginRight: spacing.sm,
   },
   headerTitle: {
     fontSize: 18,
     fontFamily: FontFamily.bold,
     color: colors.textPrimary,
+  },
+  markAllReadButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: spacing.xs,
+    gap: 4,
+  },
+  markAllReadText: {
+    ...typography.caption,
+    color: colors.primary,
+    fontFamily: FontFamily.semiBold,
   },
   listContent: {
     padding: spacing.md,
@@ -179,7 +217,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
   },
   readIconCircle: {
-    backgroundColor: palette.grey100,
+    backgroundColor: colors.surface,
   },
   contentContainer: {
     flex: 1,

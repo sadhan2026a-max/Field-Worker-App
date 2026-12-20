@@ -1,23 +1,36 @@
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, RefreshControl } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, RefreshControl, Alert, Pressable, Modal } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { MaterialIcons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Button } from '@/shared/components/ui/Button';
 import { Card } from '@/shared/components/ui/Card';
 import { Avatar } from '@/shared/components/ui/Avatar';
-import { StatTile } from '@/shared/components/ui/StatTile';
-import { colors, spacing, typography, palette, FontFamily } from '@/core/theme';
-import { logoutThunk, selectDriver } from '@/features/auth/redux/authSlice';
-import { selectWorkspaceSummary, fetchWorkspaceSummary } from '@/features/assignment/redux/assignmentSlice';
+import { colors, spacing, typography, palette, FontFamily, useTheme } from '@/core/theme';
+import { logoutThunk, selectDriver, selectTenant } from '@/features/auth/redux/authSlice';
+import { orderTypeLabel } from '@/features/assignment/constants/orderTypeLabels';
+import { selectWorkspaceSummary, fetchWorkspaceSummary, selectAssignments } from '@/features/assignment/redux/assignmentSlice';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { useIsFocused } from '@react-navigation/native';
+import { router } from 'expo-router';
 
 export default function ProfileScreen() {
   const dispatch = useAppDispatch();
+  const { theme, colors, isDark, setTheme } = useTheme();
+  const styles = React.useMemo(() => useStyles(colors), [colors]);
   const driver = useAppSelector(selectDriver);
+  const tenant = useAppSelector(selectTenant);
   const workspaceSummary = useAppSelector(selectWorkspaceSummary);
+  const assignments = useAppSelector(selectAssignments);
   const [refreshing, setRefreshing] = React.useState(false);
+  const [showThemeModal, setShowThemeModal] = React.useState(false);
+  const [showLogoutModal, setShowLogoutModal] = React.useState(false);
+  const isFocused = useIsFocused();
 
-  const logout = () => dispatch(logoutThunk());
+  const logout = () => {
+    setShowLogoutModal(true);
+  };
 
   const onRefresh = React.useCallback(async () => {
     if (driver?.id) {
@@ -44,6 +57,7 @@ export default function ProfileScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
+      <AppStatusBar />
       <View style={styles.header}>
         <Text style={styles.title}>My Profile</Text>
       </View>
@@ -55,44 +69,22 @@ export default function ProfileScreen() {
         {driver ? (
           <>
             <View style={styles.profileHeader}>
-              <Avatar name={driver.name} size={84} />
+              <Avatar name={driver.name} size={64} />
               <View style={styles.profileInfo}>
-                <Text style={styles.driverName}>{driver.name}</Text>
-                <Text style={styles.driverPhone}>{driver.phone}</Text>
-                <View style={[styles.statusBadge, { backgroundColor: getStatusColor(driver.status) + '20' }]}>
-                  <View style={[styles.statusDot, { backgroundColor: getStatusColor(driver.status) }]} />
-                  <Text style={[styles.statusText, { color: getStatusColor(driver.status) }]}>{driver.status}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+                  <Text style={[styles.driverName, { marginBottom: 0, flexShrink: 1 }]} numberOfLines={1}>
+                    {driver.name}
+                  </Text>
+                  <View style={{ flex: 1 }} />
+                  <View style={[styles.statusBadge, { backgroundColor: getStatusColor(driver.status) + '20', marginLeft: 0 }]}>
+                    <View style={[styles.statusDot, { backgroundColor: getStatusColor(driver.status) }]} />
+                    <Text style={[styles.statusText, { color: getStatusColor(driver.status) }]}>{driver.status}</Text>
+                  </View>
                 </View>
+                <Text style={styles.driverPhone}>{driver.phone}</Text>
               </View>
             </View>
-
-            {/* Performance Stats */}
-            <Card style={styles.sectionCard}>
-              <Text style={styles.sectionTitle}>Today's Performance</Text>
-              <View style={styles.statsGrid}>
-                <StatTile
-                  value={workspaceSummary?.completedCount?.toString() || '0'}
-                  label="Completed"
-                  color={palette.green}
-                  icon={<MaterialIcons name="check-circle" size={24} color={palette.green} />}
-                />
-                <StatTile
-                  value={workspaceSummary?.pendingCount?.toString() || '0'}
-                  label="Pending"
-                  color={palette.orange}
-                  icon={<MaterialIcons name="pending-actions" size={24} color={palette.orange} />}
-                />
-                <StatTile
-                  value={`₹${(workspaceSummary?.codCollection || 0).toLocaleString()}`}
-                  label="COD Collected"
-                  color={palette.blue}
-                  icon={<MaterialIcons name="payments" size={24} color={palette.blue} />}
-                />
-              </View>
-            </Card>
-
-            {/* Account Details */}
-            <Card style={styles.sectionCard}>
+            <Card style={[styles.sectionCard, { backgroundColor: colors.surface }]}>
               <Text style={styles.sectionTitle}>Account Details</Text>
 
               <View style={styles.detailRow}>
@@ -109,8 +101,6 @@ export default function ProfileScreen() {
                 </View>
               </View>
 
-              <View style={styles.divider} />
-
               <View style={styles.detailRow}>
                 <View style={styles.detailIcon}>
                   <MaterialIcons name="local-shipping" size={20} color={colors.textSecondary} />
@@ -122,7 +112,7 @@ export default function ProfileScreen() {
                       driver.assignableOrderTypes.map((t) => (
                         <View key={t} style={styles.badge}>
                           <Text style={styles.badgeText}>
-                            {t.charAt(0).toUpperCase() + t.slice(1).toLowerCase()}
+                            {orderTypeLabel(t, t)}
                           </Text>
                         </View>
                       ))
@@ -135,17 +125,15 @@ export default function ProfileScreen() {
                 </View>
               </View>
 
-              <View style={styles.divider} />
-
               <View style={styles.detailRow}>
                 <View style={styles.detailIcon}>
                   <MaterialIcons name="business" size={20} color={colors.textSecondary} />
                 </View>
                 <View style={styles.detailContent}>
-                  <Text style={styles.detailLabel}>Tenant ID</Text>
+                  <Text style={styles.detailLabel}>Company</Text>
                   <View style={styles.badgeContainer}>
                     <View style={styles.badge}>
-                      <Text style={styles.badgeText}>{driver.tenantId}</Text>
+                      <Text style={styles.badgeText}>{tenant?.name || '—'}</Text>
                     </View>
                   </View>
                 </View>
@@ -157,24 +145,149 @@ export default function ProfileScreen() {
             <Text style={styles.emptyText}>Profile details not found.</Text>
           </View>
         )}
-
         <View style={styles.spacer} />
+        
+        <Card style={[styles.sectionCard, { backgroundColor: colors.surface, padding: 0, overflow: 'hidden' }]}>
+          <Pressable style={styles.settingsItem} onPress={() => router.push('/wallet')} android_ripple={{ color: colors.border }}>
+            <View style={[styles.settingsIconWrapper, { backgroundColor: palette.orange + '15' }]}>
+              <MaterialIcons name="account-balance-wallet" size={20} color={palette.orange} />
+            </View>
+            <View style={styles.settingsItemContent}>
+              <Text style={styles.settingsItemTitle}>My Wallet & Earnings</Text>
+              <Text style={styles.settingsItemSubtitle}>View your earnings and payouts</Text>
+            </View>
+            <MaterialIcons name="chevron-right" size={24} color={colors.textSecondary} />
+          </Pressable>
 
-        <Button
-          label="Log Out"
-          variant="outline"
-          onPress={logout}
-          style={styles.logoutBtn}
-          textStyle={styles.logoutLabel}
-          icon={<MaterialIcons name="logout" size={18} color={palette.red} />}
-        />
+          <View style={styles.settingsDivider} />
+
+          <Pressable style={styles.settingsItem} onPress={() => router.push('/pin-setup')} android_ripple={{ color: colors.border }}>
+            <View style={[styles.settingsIconWrapper, { backgroundColor: palette.blue + '15' }]}>
+              <MaterialIcons name="lock" size={20} color={palette.blue} />
+            </View>
+            <View style={styles.settingsItemContent}>
+              <Text style={styles.settingsItemTitle}>Change / Set PIN</Text>
+              <Text style={styles.settingsItemSubtitle}>Manage your security PIN</Text>
+            </View>
+            <MaterialIcons name="chevron-right" size={24} color={colors.textSecondary} />
+          </Pressable>
+
+          <View style={styles.settingsDivider} />
+
+          <Pressable style={styles.settingsItem} onPress={() => setShowThemeModal(true)} android_ripple={{ color: colors.border }}>
+            <View style={[styles.settingsIconWrapper, { backgroundColor: colors.primary + '15' }]}>
+              <MaterialIcons name="palette" size={20} color={colors.primary} />
+            </View>
+            <View style={styles.settingsItemContent}>
+              <Text style={styles.settingsItemTitle}>App Theme</Text>
+              <Text style={styles.settingsItemSubtitle}>
+                {theme.replace(/([A-Z])/g, ' $1').replace(/^./, (str) => str.toUpperCase()).replace('Indigo Orange', 'Indigo + Orange')}
+              </Text>
+            </View>
+            <MaterialIcons name="chevron-right" size={24} color={colors.textSecondary} />
+          </Pressable>
+
+          <View style={styles.settingsDivider} />
+
+          <Pressable style={styles.settingsItem} onPress={logout} android_ripple={{ color: palette.red + '20' }}>
+            <View style={[styles.settingsIconWrapper, { backgroundColor: palette.red + '15' }]}>
+              <MaterialIcons name="logout" size={20} color={palette.red} />
+            </View>
+            <View style={styles.settingsItemContent}>
+              <Text style={[styles.settingsItemTitle, { color: palette.red }]}>Log Out</Text>
+              <Text style={styles.settingsItemSubtitle}>Sign out of your account</Text>
+            </View>
+            <MaterialIcons name="chevron-right" size={24} color={colors.textSecondary} />
+          </Pressable>
+        </Card>
+
         <Text style={styles.versionText}>Version 1.0.0</Text>
       </ScrollView>
+
+      <Modal visible={showThemeModal} transparent animationType="fade">
+        <Pressable style={styles.modalOverlay} onPress={() => setShowThemeModal(false)}>
+          <View style={[styles.themeModalContent, { backgroundColor: colors.surface }]}>
+            <Text style={styles.themeModalTitle}>Select Theme</Text>
+            {['tealLogistics', 'royalPurple', 'navyBlue', 'indigoOrange', 'darkTheme'].map((t) => {
+              const label = t.replace(/([A-Z])/g, ' $1').replace(/^./, (str) => str.toUpperCase());
+              const themeColorMap: Record<string, string> = {
+                royalPurple: '#6D28D9',
+                navyBlue: '#1D4ED8',
+                indigoOrange: '#4338CA',
+                darkTheme: '#121212',
+                tealLogistics: '#0F766E',
+              };
+              const circleColor = themeColorMap[t] || colors.primary;
+
+              return (
+                <Pressable
+                  key={t}
+                  style={[styles.themeOptionRow, theme === t && { backgroundColor: colors.primary + '15' }]}
+                  onPress={() => {
+                    setTheme(t as any);
+                    setShowThemeModal(false);
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <View style={{ width: 16, height: 16, borderRadius: 8, marginRight: 12, borderWidth: t === 'darkTheme' ? 1 : 0, borderColor: '#555', overflow: 'hidden' }}>
+                      {t === 'indigoOrange' ? (
+                        <LinearGradient colors={['#4338CA', '#EA580C']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flex: 1 }} />
+                      ) : (
+                        <View style={{ flex: 1, backgroundColor: circleColor }} />
+                      )}
+                    </View>
+                    <Text style={[styles.themeOptionText, theme === t && { color: colors.primary, fontWeight: 'bold' }]}>
+                      {label.replace('Indigo Orange', 'Indigo + Orange')}
+                    </Text>
+                  </View>
+                  {theme === t && <MaterialIcons name="check" size={20} color={colors.primary} />}
+                </Pressable>
+              );
+            })}
+          </View>
+        </Pressable>
+      </Modal>
+
+      <Modal visible={showLogoutModal} transparent animationType="fade">
+        <Pressable style={styles.modalOverlay} onPress={() => setShowLogoutModal(false)}>
+          <View style={[styles.themeModalContent, { backgroundColor: colors.surface }]}>
+            <View style={{ marginBottom: 24 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+                <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: palette.red + '15', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
+                  <MaterialIcons name="logout" size={22} color={palette.red} />
+                </View>
+                <Text style={[styles.themeModalTitle, { marginBottom: 0, fontWeight: 'bold', fontSize: 18 }]}>Log Out</Text>
+              </View>
+              <Text style={{ ...typography.body, color: colors.textSecondary, lineHeight: 22 }}>
+                Are you sure you want to log out of your account?
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <Button
+                label="Cancel"
+                variant="outline"
+                onPress={() => setShowLogoutModal(false)}
+                style={{ flex: 1, borderColor: colors.border, borderWidth: 1 }}
+                textStyle={{ color: colors.textPrimary }}
+              />
+              <Button
+                label="Log Out"
+                onPress={() => {
+                  setShowLogoutModal(false);
+                  dispatch(logoutThunk());
+                }}
+                style={{ flex: 1, backgroundColor: palette.red, borderColor: palette.red }}
+                textStyle={{ color: '#FFFFFF' }}
+              />
+            </View>
+          </View>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = (colors: any) => StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.background,
@@ -194,6 +307,7 @@ const styles = StyleSheet.create({
     flexGrow: 1,
   },
   profileHeader: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     padding: spacing.lg,
@@ -209,24 +323,24 @@ const styles = StyleSheet.create({
   profileInfo: {
     marginLeft: spacing.lg,
     flex: 1,
+    justifyContent: 'center',
   },
   driverName: {
     ...typography.h3,
     color: colors.textPrimary,
-    marginBottom: 2,
+    marginBottom: 4,
   },
   driverPhone: {
     ...typography.bodyMedium,
     color: colors.textSecondary,
-    marginBottom: spacing.sm,
   },
   statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
     paddingHorizontal: spacing.sm,
     paddingVertical: 4,
     borderRadius: 12,
+    marginLeft: spacing.sm,
   },
   statusDot: {
     width: 6,
@@ -236,6 +350,7 @@ const styles = StyleSheet.create({
   },
   statusText: {
     ...typography.label,
+    color: colors.textSecondary,
     fontSize: 12,
   },
   sectionCard: {
@@ -247,26 +362,16 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     marginBottom: spacing.md,
   },
-  statsGrid: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    backgroundColor: palette.grey50,
-    borderRadius: 12,
-    padding: spacing.md,
-  },
   detailRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: spacing.sm,
+    alignItems: 'flex-start',
+    paddingVertical: 6,
   },
   detailIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: palette.grey50,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: spacing.md,
+    marginRight: 10,
+    marginTop: 4,
   },
   detailContent: {
     flex: 1,
@@ -284,20 +389,20 @@ const styles = StyleSheet.create({
   badgeContainer: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 4,
     marginTop: 4,
   },
   badge: {
-    backgroundColor: palette.grey100,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
     borderWidth: 1,
-    borderColor: palette.grey200,
+    borderColor: colors.border,
   },
   badgeText: {
     ...typography.label,
-    fontSize: 12,
+    fontSize: 11,
     color: colors.textPrimary,
   },
   divider: {
@@ -319,13 +424,41 @@ const styles = StyleSheet.create({
   },
   spacer: {
     flex: 1,
+    minHeight: 20,
   },
-  logoutBtn: {
-    borderColor: palette.red,
-    marginTop: spacing.xl,
+  settingsItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: spacing.md,
   },
-  logoutLabel: {
-    color: palette.red,
+  settingsIconWrapper: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: spacing.md,
+  },
+  settingsItemContent: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  settingsItemTitle: {
+    ...typography.bodyMedium,
+    fontFamily: FontFamily.medium,
+    color: colors.textPrimary,
+    fontSize: 14,
+    marginBottom: 2,
+  },
+  settingsItemSubtitle: {
+    ...typography.caption,
+    color: colors.textSecondary,
+    fontSize: 11,
+  },
+  settingsDivider: {
+    height: 1,
+    backgroundColor: colors.border,
+    marginLeft: 70,
   },
   versionText: {
     ...typography.caption,
@@ -333,5 +466,38 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: spacing.md,
     marginBottom: spacing.xl,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  themeModalContent: {
+    width: '80%',
+    borderRadius: 16,
+    padding: spacing.lg,
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+  },
+  themeModalTitle: {
+    ...typography.h3,
+    color: colors.textPrimary,
+    marginBottom: spacing.md,
+  },
+  themeOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.sm,
+    borderRadius: 8,
+  },
+  themeOptionText: {
+    ...typography.bodyMedium,
+    color: colors.textPrimary,
   },
 });

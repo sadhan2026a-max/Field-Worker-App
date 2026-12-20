@@ -1,13 +1,15 @@
+import React from 'react';
 import { ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  StyleProp,
   StyleSheet,
   Text,
   TextStyle,
   ViewStyle,
 } from 'react-native';
-import { colors, Borders, spacing, typography, hp, wp, FontSize, FontFamily } from '@/core/theme';
+import { Borders, spacing, typography, hp, wp, FontSize, FontFamily, colors, useTheme } from '@/core/theme';
 
 type Variant = 'primary' | 'secondary' | 'outline';
 
@@ -17,11 +19,11 @@ interface ButtonProps {
   variant?: Variant;
   disabled?: boolean;
   loading?: boolean;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
   /** Optional icon rendered to the left of the label. */
   icon?: ReactNode;
   /** Overrides the label's text style. */
-  textStyle?: TextStyle;
+  textStyle?: StyleProp<TextStyle>;
 }
 
 export function Button({
@@ -34,7 +36,9 @@ export function Button({
   icon,
   textStyle,
 }: ButtonProps) {
-  const isDisabled = disabled || loading;
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => useStyles(colors), [colors]);
+  const isDisabled = Boolean(disabled || loading);
 
   return (
     <Pressable
@@ -43,8 +47,10 @@ export function Button({
       style={({ pressed }) => [
         styles.base,
         !!icon && styles.baseWithIcon,
-        variantStyles[variant],
-        isDisabled && styles.disabled,
+        variant === 'primary' && styles.variantPrimary,
+        variant === 'secondary' && styles.variantSecondary,
+        variant === 'outline' && styles.variantOutline,
+        (disabled && !loading) && styles.disabled,
         pressed && !isDisabled && styles.pressed,
         style,
       ]}
@@ -61,26 +67,21 @@ export function Button({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = (colors: any) => StyleSheet.create({
   base: {
     height: hp(5.5),
     borderRadius: 90,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.xl,
-    // Shadow
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.27,
-    shadowRadius: 4.65,
-    elevation: 6,
+    // No shadow
   },
   baseWithIcon: {
     flexDirection: 'row',
     gap: spacing.sm,
   },
   disabled: {
-    backgroundColor: '#E8E6EA',
+    opacity: 0.5,
     shadowOpacity: 0,
     elevation: 0,
   },
@@ -95,11 +96,17 @@ const styles = StyleSheet.create({
   outlineLabel: {
     color: colors.primary,
   },
+  variantPrimary: {
+    backgroundColor: colors.primary,
+  },
+  variantSecondary: {
+    backgroundColor: colors.textPrimary,
+  },
+  variantOutline: {
+    backgroundColor: 'transparent',
+    borderWidth: 1.5,
+    borderColor: colors.primary,
+    shadowOpacity: 0,
+    elevation: 0,
+  },
 });
-
-const variantStyles: Record<Variant, ViewStyle> = {
-  primary: { backgroundColor: colors.primary },
-  secondary: { backgroundColor: colors.textPrimary },
-  outline: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: colors.primary, shadowOpacity: 0, elevation: 0 },
-};
-

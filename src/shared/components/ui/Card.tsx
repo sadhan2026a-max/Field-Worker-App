@@ -1,8 +1,10 @@
 import React from 'react';
 import { StyleSheet, View, ViewProps } from 'react-native';
-import { colors, Borders, spacing } from '@/core/theme';
+import { Borders, spacing, colors, useTheme } from '@/core/theme';
 
 export function Card({ style, children, ...rest }: ViewProps) {
+  const { colors, isDark } = useTheme();
+  const styles = React.useMemo(() => useStyles(colors, isDark), [colors, isDark]);
   return (
     <View style={[styles.card, style]} {...rest}>
       {children}
@@ -10,12 +12,12 @@ export function Card({ style, children, ...rest }: ViewProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = (colors: any, isDark: boolean) => StyleSheet.create({
   card: {
-    backgroundColor: colors.surface,
-    borderRadius: Borders.radius2,
-    padding: spacing.lg,
+    backgroundColor: isDark ? '#1E1E24' : '#FFFFFF',
+    borderRadius: 14,
+    padding: spacing.md,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: isDark ? '#333338' : '#E2E8F0',
   },
 });

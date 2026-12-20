@@ -8,6 +8,11 @@ export type AssignmentType =
   | 'installation'
   | 'sales_visit'
   | 'service_visit'
+  | 'exchange'
+  | 'payment_collection'
+  | 'document_collection'
+  | 'site_survey'
+  | 'sample_collection'
   | 'other';
 
 export type PaymentMode = 'cash' | 'upi' | 'card';
@@ -34,6 +39,8 @@ export interface ValidationRules {
   maxLength?: number;
 }
 
+export type ChecklistItemType = 'Checkbox' | 'Radio' | 'Text' | 'Number' | 'Dropdown' | 'Multiselect' | 'Date' | 'Time' | 'Image' | 'Signature';
+
 export interface ChecklistTemplateItem {
   id: string;
   orderType: string;
@@ -41,10 +48,8 @@ export interface ChecklistTemplateItem {
   isRequired: boolean;
   isActive: boolean;
   sortOrder: number;
-  
-  // These might be added by the backend later for dynamic support
-  fieldType?: FieldType;
-  validationRules?: ValidationRules;
+  itemType?: ChecklistItemType;
+  options?: string[];
 }
 
 export interface ChecklistItem {
@@ -52,15 +57,18 @@ export interface ChecklistItem {
   label: string;
   isRequired: boolean;
   isChecked: boolean; // Legacy/fallback for simple checkbox
-  value?: any; // The dynamic response value
+  value?: string | null; // The dynamic response value
   notes: string | null;
   sortOrder: number;
   checkedAt: string | null;
+  itemType?: ChecklistItemType;
+  options?: string[];
 }
 
 export interface ReturnDetail {
   returnReasonOptionId: string;
   conditionNotes?: string;
+  originalInvoiceNumber?: string;
 }
 
 export interface PartUsed {
@@ -100,7 +108,6 @@ export interface ReturnReasonOption {
 
 export interface Assignment {
   id: string;
-  /** Assignment-offer id — distinct from the order id, needed for accept/decline calls while still 'pending'. */
   offerId?: string;
   code: string;
   type: AssignmentType;
@@ -111,14 +118,20 @@ export interface Assignment {
   itemCount: number;
   totalAmount: number;
   codAmount: number;
+  isCod?: boolean;
   deliveryInstructions?: string;
   createdAt: string;
   completedAt?: string;
+  cancelledAt?: string | null;
   assignedDriverId?: string | null;
   assignedDriverName?: string | null;
-  proofPhotoUri?: string;
+  proofPhotoUris?: string[];
   signatureUri?: string;
   deliveryNotes?: string;
+  /** Proof the server has on record (OrderDto.proofOfDelivery); null/undefined = none submitted yet. */
+  proofOfDelivery?: ProofOfDeliveryDto | null;
+  /** When a pending offer stops being acceptable (from /driver/assignments). */
+  offerExpiresAt?: string;
   paymentMode?: PaymentMode;
   receivedAmount?: number;
   paymentReferenceNumber?: string;
@@ -128,6 +141,13 @@ export interface Assignment {
   checklist?: ChecklistItem[];
   items?: AssignmentItem[];
   timeline?: { status: string; timestamp: string; notes?: string; }[];
+  requiresDeliveryOtp?: boolean;
+  deliveryOtpVerifiedAt?: string | null;
+  pickupWarehouseName?: string | null;
+  externalReferenceId?: string | null;
+  landmark?: string;
+  assignedLab?: string;
+  referredBy?: string;
 }
 
 export interface AssignmentOffer {
@@ -142,13 +162,11 @@ export interface AssignmentOffer {
   respondedAt?: string;
   expiresAt: string;
 }
-
 // ─── Raw API shapes (GET /api/v1/orders) ──────────────────────────────────────
 
 export type OrderStatus = 'Pending' | 'Offered' | 'Assigned' | 'EnRoute' | 'Arrived' | 'InProgress' | 'Completed' | 'Cancelled' | 'Failed';
 
 export type OrderTypeApi = 'Delivery' | 'Pickup' | 'Return' | 'Installation' | 'Inspection' | 'SalesVisit' | 'ServiceVisit' | 'Other';
-
 export interface OrderItemDto {
   id: string;
   description: string;
@@ -165,6 +183,9 @@ export interface OrderChecklistItemDto {
   notes: string | null;
   sortOrder: number;
   checkedAt: string | null;
+  itemType?: ChecklistItemType;
+  options?: string[];
+  value?: string | null;
 }
 
 // Same shape as returned by GET /api/v1/orders/{id}/checklist
@@ -226,6 +247,10 @@ export interface OrderDto {
   customerPhoneSnapshot: string;
   pickupAddress: string;
   deliveryAddress: string;
+  pickupLat?: number | null;
+  pickupLng?: number | null;
+  deliveryLat?: number | null;
+  deliveryLng?: number | null;
   instructions: string;
   assignedDriverId: string | null;
   assignedDriverName: string | null;
@@ -254,6 +279,20 @@ export interface OrderDto {
   serviceVisitDetail: OrderServiceVisitDetailDto | null;
   salesVisitDetail: OrderSalesVisitDetailDto | null;
   externalReferenceId: string | null;
+  requiresDeliveryOtp: boolean;
+  deliveryOtpVerifiedAt: string | null;
+  proofOfDelivery?: ProofOfDeliveryDto | null;
+  /** The recorded payment, if any (mode and status are enum names, e.g. "Cash", "Collected"). */
+  payment?: OrderPaymentDto | null;
+}
+
+export interface OrderPaymentDto {
+  mode: string;
+  expectedAmount: number;
+  collectedAmount: number | null;
+  status: string;
+  referenceNo: string | null;
+  collectedAt: string | null;
 }
 
 // ─── QR self-assign (GET /api/v1/qr/{token}, POST /api/v1/qr/{token}/accept) ──
@@ -279,4 +318,16 @@ export interface OrderListResponse {
   page: number;
   pageSize: number;
   totalCount: number;
+}
+
+export interface OrderCompletionRequirementDto {
+  orderType: string;
+  requiresPhoto: boolean;
+  requiresSignature: boolean;
+  requiresPayment: boolean;
+  requiresReturnReason: boolean;
+  requiresChecklist: boolean;
+  requiresServiceNotes: boolean;
+  requiresSalesOutcome: boolean;
+  isCustomized: boolean;
 }

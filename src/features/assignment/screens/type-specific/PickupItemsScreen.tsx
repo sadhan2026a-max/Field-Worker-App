@@ -1,32 +1,52 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/Button';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
 import { Input } from '@/components/ui/Input';
-import { colors, spacing, typography, radius } from '@/core/theme';
-import { useAssignment, useUpdateOrderItems } from '@/features/assignment/hooks/useAssignments';
+import { spacing, typography, radius, useTheme } from '@/core/theme';
+
+import { useAssignment } from '@/features/assignment/hooks/useAssignments';
+import { recordPickupQuantities } from '@/features/assignment/api/assignmentService';
+
+// Last quantities sent per order, so going back and pressing Continue again adds no second note.
+const lastSentQuantities = new Map<string, string>();
+// Quantities the driver entered per order, so leaving and coming back keeps them.
+const enteredQuantities = new Map<string, Record<string, number>>();
+import { toApiError } from '@/shared/utils/apiError';
 import { MaterialIcons } from '@expo/vector-icons';
-import { ToastAndroid } from 'react-native';
+import Toast from 'react-native-toast-message';
 
 export function PickupItemsScreen() {
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => useStyles(colors), [colors]);
   const { id } = useLocalSearchParams<{ id: string }>();
   const { data: assignment } = useAssignment(id as string);
-  const { mutateAsync: updateOrderItems, isPending } = useUpdateOrderItems();
+  const [isPending, setIsPending] = useState(false);
 
   // Store edited quantities keyed by item ID
   const [quantities, setQuantities] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (assignment?.items) {
+      const saved = enteredQuantities.get(id as string) ?? {};
       const initialQuantities: Record<string, number> = {};
       assignment.items.forEach(item => {
-        initialQuantities[item.id] = item.quantity;
+        initialQuantities[item.id] = saved[item.id] ?? item.quantity;
       });
       setQuantities(initialQuantities);
     }
-  }, [assignment?.items]);
+  }, [assignment?.items, id]);
+
+  useEffect(() => {
+    if (Object.keys(quantities).length) enteredQuantities.set(id as string, quantities);
+  }, [quantities, id]);
+
+  const stepQuantity = (itemId: string, delta: number) => {
+    setQuantities(prev => ({ ...prev, [itemId]: Math.max(0, (prev[itemId] ?? 0) + delta) }));
+  };
 
   const handleQuantityChange = (itemId: string, text: string) => {
     const val = parseInt(text, 10);
@@ -36,29 +56,36 @@ export function PickupItemsScreen() {
     }));
   };
 
+  // Collected quantities that differ from the order are saved as an order note for staff
+  // (drivers can't edit order items). Unchanged quantities send nothing.
   const handleContinue = async () => {
+    if (isPending) return;
+    setIsPending(true);
     try {
-      const updatedItems = Object.entries(quantities).map(([itemId, quantity]) => ({
-        id: itemId,
-        quantity,
+      const lines = (assignment?.items ?? []).map((item) => ({
+        description: item.description,
+        ordered: item.quantity,
+        pickedUp: quantities[item.id] ?? item.quantity,
       }));
-      
-      if (updatedItems.length > 0) {
-        await updateOrderItems({ id: id as string, items: updatedItems });
+      const signature = JSON.stringify(lines);
+      if (lastSentQuantities.get(id as string) !== signature) {
+        await recordPickupQuantities(id as string, lines);
+        lastSentQuantities.set(id as string, signature);
       }
-      
       router.replace(`/assignment/${id}/proof`);
-    } catch (e) {
-      ToastAndroid.show('Failed to update items', ToastAndroid.SHORT);
+    } catch (e: any) {
+      Toast.show({ type: 'error', text1: 'Quantities not saved', text2: toApiError(e).message });
+    } finally {
+      setIsPending(false);
     }
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+    <SafeAreaView style={styles.container} edges={['bottom']}>
+      <JobHeader title="Collect items" assignment={assignment} step="items" />
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.title}>Pickup Items</Text>
-        <Text style={styles.subtitle}>Confirm items to collect for order #{assignment?.code}</Text>
-        
+        <Text style={styles.subtitle}>Check each item as you collect it.</Text>
+
         {assignment?.items && assignment.items.length > 0 ? (
           assignment.items.map(item => (
             <View key={item.id} style={styles.itemCard}>
@@ -69,12 +96,21 @@ export function PickupItemsScreen() {
               </View>
               <View style={styles.quantityContainer}>
                 <Text style={styles.quantityLabel}>Collected:</Text>
-                <Input 
-                  style={styles.quantityInput}
-                  keyboardType="numeric"
-                  value={quantities[item.id]?.toString() || '0'}
-                  onChangeText={(text) => handleQuantityChange(item.id, text)}
-                />
+                {/* − / + buttons: the number box alone was too small to tap reliably. */}
+                <View style={styles.stepper}>
+                  <Pressable style={styles.stepButton} onPress={() => stepQuantity(item.id, -1)} accessibilityLabel="One less">
+                    <MaterialIcons name="remove" size={22} color={colors.textPrimary} />
+                  </Pressable>
+                  <Input
+                    style={styles.quantityInput}
+                    keyboardType="numeric"
+                    value={quantities[item.id]?.toString() || '0'}
+                    onChangeText={(text) => handleQuantityChange(item.id, text)}
+                  />
+                  <Pressable style={styles.stepButton} onPress={() => stepQuantity(item.id, 1)} accessibilityLabel="One more">
+                    <MaterialIcons name="add" size={22} color={colors.textPrimary} />
+                  </Pressable>
+                </View>
               </View>
             </View>
           ))
@@ -88,24 +124,27 @@ export function PickupItemsScreen() {
           </View>
         )}
       </ScrollView>
-      
+
       <ScreenFooter>
-        <Button label="Continue" onPress={handleContinue} loading={isPending} />
+        <Button label="Continue" onPress={handleContinue} loading={isPending} disabled={isPending} />
       </ScreenFooter>
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.background },
+const useStyles = (colors: any) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: colors.pageBackground },
   content: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xxxl },
-  title: { ...typography.h2, marginBottom: spacing.xs },
-  subtitle: { ...typography.body, color: colors.textSecondary, marginBottom: spacing.sm },
+  title: { ...typography.h2,
+    color: colors.textPrimary, marginBottom: spacing.xs },
+  subtitle: { ...typography.body,
+    color: colors.textSecondary, marginBottom: spacing.sm },
   card: { padding: spacing.md, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },
   emptyCard: { padding: spacing.md, backgroundColor: colors.background, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, borderStyle: 'dashed' },
   itemText: { ...typography.bodyMedium },
-  emptyText: { ...typography.body, color: colors.textSecondary, fontStyle: 'italic', textAlign: 'center' },
-  
+  emptyText: { ...typography.body,
+    color: colors.textSecondary, fontStyle: 'italic', textAlign: 'center' },
+
   itemCard: {
     padding: spacing.md,
     backgroundColor: colors.surface,
@@ -123,6 +162,7 @@ const styles = StyleSheet.create({
   },
   itemName: {
     ...typography.bodyMedium,
+    color: colors.textPrimary,
     fontWeight: '600'
   },
   itemDetail: {
@@ -130,7 +170,8 @@ const styles = StyleSheet.create({
     color: colors.textSecondary
   },
   quantityContainer: {
-    width: 80,
+    // Sized by the − / number / + row (a fixed 80 px pushed the + outside the card).
+    marginLeft: spacing.sm,
     alignItems: 'center',
     gap: spacing.xs
   },
@@ -140,7 +181,22 @@ const styles = StyleSheet.create({
   },
   quantityInput: {
     textAlign: 'center',
-    height: 40,
+    height: 44,
+    minWidth: 56,
     paddingHorizontal: 0
+  },
+  stepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  stepButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
   }
 });

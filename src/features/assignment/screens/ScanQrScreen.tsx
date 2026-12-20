@@ -1,16 +1,20 @@
-import { useCallback, useRef, useState } from 'react';
+import React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions, BarcodeScanningResult } from 'expo-camera';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
+import { toApiError } from '@/shared/utils/apiError';
 
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
-import { colors, spacing, typography, palette, FontFamily, FontSize } from '@/core/theme';
+import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
+import { spacing, typography, palette, FontFamily, FontSize, colors, useTheme } from '@/core/theme';
+
 import { useAssignments } from '@/hooks/useAssignments';
-import { previewOrderByQrToken, acceptOrderByQrToken } from '@/features/assignment/api/assignmentService';
+import { previewOrderByQrToken, acceptOrderByQrToken, normalizeOrderType } from '@/features/assignment/api/assignmentService';
 import { QrOrderSummaryDto, Assignment } from '@/features/assignment/types/Assignment';
 import { useAppDispatch } from '@/store/hooks';
 import { addAssignment } from '@/features/assignment/redux/assignmentSlice';
@@ -24,18 +28,31 @@ function extractToken(scanned: string): string {
 }
 
 export function ScanQrScreen() {
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => useStyles(colors), [colors]);
   const [permission, requestPermission] = useCameraPermissions();
   const { refetch: refetchAssignments } = useAssignments();
   const dispatch = useAppDispatch();
 
   const [status, setStatus] = useState<'scanning' | 'loading' | 'previewing' | 'accepting'>('scanning');
   const [token, setToken] = useState<string | null>(null);
+  const [isCameraReady, setIsCameraReady] = useState(false);
+
+  // Delay camera mount so screen finishes rendering — prevents black screen on Android
+  useEffect(() => {
+    const timer = setTimeout(() => setIsCameraReady(true), 300);
+    return () => clearTimeout(timer);
+  }, []);
   const [preview, setPreview] = useState<QrOrderSummaryDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const hasScannedRef = useRef(false);
+  // The camera keeps seeing the same code after a failure; ignore that code until the
+  // driver resets (or shows a different code), so it isn't looked up again and again.
+  const lastFailedTokenRef = useRef<string | null>(null);
 
   const resetToScanning = useCallback(() => {
     hasScannedRef.current = false;
+    lastFailedTokenRef.current = null;
     setToken(null);
     setPreview(null);
     setError(null);
@@ -44,9 +61,10 @@ export function ScanQrScreen() {
 
   const onBarcodeScanned = useCallback(async (result: BarcodeScanningResult) => {
     if (hasScannedRef.current) return;
+    const scannedToken = extractToken(result.data);
+    if (scannedToken === lastFailedTokenRef.current) return;
     hasScannedRef.current = true;
 
-    const scannedToken = extractToken(result.data);
     setToken(scannedToken);
     setStatus('loading');
     setError(null);
@@ -56,9 +74,11 @@ export function ScanQrScreen() {
       setPreview(summary);
       setStatus('previewing');
     } catch (e: any) {
-      const message = e?.response?.status === 404
+      const err = toApiError(e, 'Could not read this order. Please try again.');
+      const message = err.status === 404
         ? 'This QR code is invalid or has expired.'
-        : 'Could not read this order. Please try again.';
+        : err.message;
+      lastFailedTokenRef.current = scannedToken;
       setError(message);
       setStatus('scanning');
       hasScannedRef.current = false;
@@ -70,11 +90,11 @@ export function ScanQrScreen() {
     setStatus('accepting');
     try {
       const result = await acceptOrderByQrToken(token);
-      
+
       const newAssignment = {
         id: result.orderId,
         code: result.orderNumber,
-        type: preview?.orderType?.toLowerCase() === 'pickup' ? 'pickup' : 'delivery',
+        type: normalizeOrderType(preview?.orderType) ?? 'delivery',
         status: 'accepted',
         customer: {
           name: 'Customer',
@@ -91,7 +111,7 @@ export function ScanQrScreen() {
         timeline: [],
         createdAt: new Date().toISOString(),
       } as unknown as Assignment;
-      
+
       dispatch(addAssignment(newAssignment));
 
       Toast.show({ type: 'success', text1: 'Order assigned to you', text2: result.orderNumber });
@@ -99,9 +119,10 @@ export function ScanQrScreen() {
       refetchAssignments();
       router.replace({ pathname: '/assignment/[id]', params: { id: result.orderId } });
     } catch (e: any) {
-      const message = e?.response?.status === 409
-        ? 'This order has already been assigned to another driver.'
-        : 'Failed to assign this order. Please try again.';
+      const err = toApiError(e, 'Failed to assign this order. Please try again.');
+      const message = err.status === 409 && !err.message
+        ? 'This order is no longer available or already assigned.'
+        : err.message;
       Toast.show({ type: 'error', text1: message });
       resetToScanning();
     }
@@ -122,19 +143,22 @@ export function ScanQrScreen() {
         <Text style={styles.permissionTitle}>Camera access needed</Text>
         <Text style={styles.permissionText}>Allow camera access to scan an order's QR code and assign it to yourself.</Text>
         <Button label="Grant Permission" onPress={requestPermission} style={{ marginTop: spacing.lg }} />
-        <Button label="Cancel" variant="outline" onPress={() => router.back()} style={{ marginTop: spacing.md }} />
+        <Button label="Cancel" variant="outline" onPress={() => router.back()} style={{ marginTop: spacing.md, borderColor: colors.danger, backgroundColor: 'transparent' }} textStyle={{ color: colors.danger }} />
       </SafeAreaView>
     );
   }
 
   return (
     <View style={styles.container}>
-      <CameraView
-        style={StyleSheet.absoluteFill}
-        facing="back"
-        barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-        onBarcodeScanned={status === 'scanning' ? onBarcodeScanned : undefined}
-      />
+      <AppStatusBar style="light" />
+      {isCameraReady && (
+        <CameraView
+          style={StyleSheet.absoluteFill}
+          facing="back"
+          barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+          onBarcodeScanned={status === 'scanning' ? onBarcodeScanned : undefined}
+        />
+      )}
 
       <SafeAreaView style={styles.overlay} pointerEvents="box-none">
         <View style={styles.header} pointerEvents="box-none">
@@ -172,7 +196,8 @@ export function ScanQrScreen() {
                   variant="outline"
                   onPress={resetToScanning}
                   disabled={status === 'accepting'}
-                  style={{ flex: 1 }}
+                  style={{ flex: 1, borderColor: colors.danger, backgroundColor: 'transparent' }}
+                  textStyle={{ color: colors.danger }}
                 />
                 <Button
                   label="Assign to Me"
@@ -188,6 +213,9 @@ export function ScanQrScreen() {
         {error && status === 'scanning' && (
           <View style={styles.errorBanner}>
             <Text style={styles.errorText}>{error}</Text>
+            <Pressable onPress={resetToScanning} hitSlop={8}>
+              <Text style={[styles.errorText, { fontWeight: '700', marginTop: 6, textDecorationLine: 'underline' }]}>Scan again</Text>
+            </Pressable>
           </View>
         )}
       </SafeAreaView>
@@ -195,10 +223,10 @@ export function ScanQrScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = (colors: any) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.textPrimary,
+    backgroundColor: colors.background,
   },
   center: {
     alignItems: 'center',
@@ -207,6 +235,7 @@ const styles = StyleSheet.create({
   },
   permissionTitle: {
     ...typography.h3,
+    color: colors.textPrimary,
     marginTop: spacing.md,
     textAlign: 'center',
   },
@@ -267,6 +296,7 @@ const styles = StyleSheet.create({
   },
   previewOrderNumber: {
     ...typography.h3,
+    color: colors.textPrimary,
   },
   previewType: {
     ...typography.caption,
@@ -275,6 +305,7 @@ const styles = StyleSheet.create({
   },
   previewAddress: {
     ...typography.body,
+    color: colors.textPrimary,
     marginTop: spacing.xs,
   },
   previewAmount: {

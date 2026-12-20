@@ -1,145 +1,185 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
-import { logger } from './logger';
+import { SecureTokenStorage } from '@/core/services/secureStorage';
+
+// Production API (HTTPS, behind Cloudflare + nginx). Each EAS build profile can point
+// elsewhere with EXPO_PUBLIC_BASE_URL (see eas.json); there is no plain-HTTP fallback.
+export const API_BASE_URL = (process.env.EXPO_PUBLIC_BASE_URL || 'https://fieldoperation.sidhahisab.com').replace(/\/$/, '');
 
 export const api = axios.create({
-  baseURL: process.env.EXPO_PUBLIC_BASE_URL || 'http://161.97.89.175:5091',
+  baseURL: API_BASE_URL,
   timeout: 30000,
   headers: {
     accept: 'application/json',
   },
 });
 
+// ─── Log redaction (dev only) ─────────────────────────────────────────────────
+// Never print credentials or tokens, even in Metro output: screenshots and logcat get shared.
+
+const SECRET_KEYS = ['authorization', 'password', 'currentpassword', 'newpassword', 'pin', 'otp', 'refreshtoken', 'accesstoken', 'token'];
+
+function redact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact);
+  if (value && typeof value === 'object' && !(value instanceof FormData)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = SECRET_KEYS.includes(key.toLowerCase()) ? '***' : redact(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function bodyForLog(data: unknown): unknown {
+  if (data instanceof FormData) return '[multipart form data]';
+  if (typeof data === 'string') {
+    try { return redact(JSON.parse(data)); } catch { return '[text body]'; }
+  }
+  return redact(data);
+}
+
 api.interceptors.request.use(async (config) => {
-  const token = await AsyncStorage.getItem('riderToken');
+  const token = await SecureTokenStorage.getItem('riderToken');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
 
   if (__DEV__) {
-    const url = `${config.baseURL ?? ''}${config.url ?? ''}`;
+    (config as any).metadata = { startTime: Date.now() };
     const method = (config.method ?? 'get').toUpperCase();
-    
-    const yellow = '\x1b[33m';
-    const reset = '\x1b[0m';
-    const colorize = (text: string) => `${yellow}${text}${reset}`;
-
-    console.log(colorize('\n======================================================'));
-    console.log(colorize(`🚀 API REQUEST: ${method} ${url}`));
-    console.log(colorize('======================================================'));
-    if (config.params && Object.keys(config.params).length > 0) {
-      console.log(colorize(`📝 PARAMS:\n${JSON.stringify(config.params, null, 2)}`));
-    }
-    if (config.data) {
-      console.log(colorize(`📦 BODY:\n${JSON.stringify(config.data, null, 2)}`));
-    }
-    console.log(colorize('======================================================\n'));
+    console.log(`→ ${method} ${config.url ?? ''}`, {
+      params: config.params,
+      body: config.data ? bodyForLog(config.data) : undefined,
+    });
   }
-
   return config;
 });
 
-let isRefreshing = false;
-let failedQueue: { resolve: (value?: unknown) => void; reject: (reason?: any) => void }[] = [];
+// ─── Session handling ─────────────────────────────────────────────────────────
 
-const processQueue = (error: any, token: string | null = null) => {
-  failedQueue.forEach(prom => {
-    if (error) {
-      prom.reject(error);
-    } else {
-      prom.resolve(token);
+/** Why the driver was signed out without pressing Logout; shown once on the login screen. */
+export type ForcedLogoutReason = 'session_invalidated' | 'session_expired';
+
+let refreshPromise: Promise<string> | null = null;
+let isLoggingOut = false;
+
+/**
+ * Signs the driver out after the server rejected the session. Runs once even when
+ * several requests fail at the same time.
+ */
+async function forceLogout(reason: ForcedLogoutReason): Promise<void> {
+  if (isLoggingOut) return;
+  isLoggingOut = true;
+  try {
+    const { store } = require('@/store');
+    const { logoutThunk } = require('@/features/auth/redux/authSlice');
+    // logoutThunk deregisters push first (needs the token), then clears everything.
+    await store.dispatch(logoutThunk({ reason }));
+  } finally {
+    isLoggingOut = false;
+  }
+}
+
+async function executeTokenRefresh(): Promise<string> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    try {
+      const refreshToken = await SecureTokenStorage.getItem('riderRefreshToken');
+      if (!refreshToken) {
+        throw new Error('No refresh token');
+      }
+
+      const base = (api.defaults.baseURL || API_BASE_URL).toString().replace(/\/$/, '');
+      // Own timeout: a refresh that never answers must not leave every request waiting forever.
+      const res = await axios.post(`${base}/api/v1/auth/refresh`, { refreshToken }, { timeout: 15000 });
+      const newAccessToken: string | undefined = res.data?.accessToken;
+      const newRefreshToken: string | undefined = res.data?.refreshToken;
+
+      if (!newAccessToken) {
+        throw new Error('Refresh response did not include an access token');
+      }
+      await SecureTokenStorage.setItem('riderToken', newAccessToken);
+      if (newRefreshToken) {
+        await SecureTokenStorage.setItem('riderRefreshToken', newRefreshToken);
+      }
+      return newAccessToken;
+    } catch (refreshError: any) {
+      // Sign out only when the server rejected the refresh token (backend answers 400/401/403).
+      // No signal, timeouts and 5xx keep the session so the driver isn't logged out in the field.
+      const status = refreshError?.response?.status;
+      if (status === 400 || status === 401 || status === 403) {
+        // Not awaited: logout makes its own API calls, which must not wait on this refresh.
+        void forceLogout('session_expired');
+      }
+      throw refreshError;
+    } finally {
+      refreshPromise = null;
     }
-  });
-  failedQueue = [];
-};
+  })();
+
+  return refreshPromise;
+}
+
+/**
+ * Refreshes the driver JWT using the stored refresh token, sharing a single
+ * in-flight request with Axios 401 retries to avoid refresh token races.
+ */
+export async function refreshAccessToken(): Promise<string | null> {
+  try {
+    return await executeTokenRefresh();
+  } catch {
+    return null;
+  }
+}
 
 api.interceptors.response.use(
   (response) => {
     if (__DEV__) {
       const { config } = response;
-      const url = `${config.baseURL ?? ''}${config.url ?? ''}`;
-      const method = (config.method ?? 'get').toUpperCase();
-      
-      const blue = '\x1b[34m';
-      const reset = '\x1b[0m';
-      const colorize = (text: string) => `${blue}${text}${reset}`;
-
-      console.log(colorize('\n======================================================'));
-      console.log(colorize(`✅ API RESPONSE: ${method} ${url} [${response.status}]`));
-      console.log(colorize('======================================================'));
-      console.log(colorize(`📥 DATA:\n${JSON.stringify(response.data, null, 2)}`));
-      console.log(colorize('======================================================\n'));
+      const startTime = (config as any).metadata?.startTime;
+      const timeMs = startTime ? Date.now() - startTime : '?';
+      console.log(`← ${response.status} ${(config.method ?? 'get').toUpperCase()} ${config.url ?? ''} (${timeMs} ms)`);
     }
     return response;
   },
   async (error: AxiosError) => {
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean; _suppressLog?: boolean };
 
-    if (__DEV__) {
-      const failedUrl = `${originalRequest?.baseURL ?? ''}${originalRequest?.url ?? ''}`;
+    if (__DEV__ && !originalRequest?._suppressLog) {
       const status = error.response?.status ?? 'NETWORK_ERROR';
-      const method = (originalRequest?.method ?? 'get').toUpperCase();
-      
-      const red = '\x1b[31m';
-      const reset = '\x1b[0m';
-      const colorize = (text: string) => `${red}${text}${reset}`;
-
-      console.log(colorize('\n======================================================'));
-      console.log(colorize(`❌ API ERROR: ${method} ${failedUrl} [${status}]`));
-      console.log(colorize('======================================================'));
-      console.log(colorize(`📉 ERROR RESPONSE:\n${JSON.stringify(error.response?.data ?? error.message, null, 2)}`));
-      console.log(colorize('======================================================\n'));
+      console.log(`✕ ${status} ${(originalRequest?.method ?? 'get').toUpperCase()} ${originalRequest?.url ?? ''}`, bodyForLog(error.response?.data ?? error.message));
     }
 
-    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        }).then(token => {
-          originalRequest.headers.Authorization = `Bearer ${token}`;
-          return api(originalRequest);
-        }).catch(err => {
-          return Promise.reject(err);
-        });
-      }
+    // Note: there is deliberately no offline queue here. A failed action is reported to the
+    // screen as a failure (see shared/utils/apiError) so the driver retries it; proof, payment
+    // and complete carry an Idempotency-Key, so that retry can't record anything twice.
 
+    const isAuthEndpoint =
+      originalRequest?.url?.includes('/auth/login') ||
+      originalRequest?.url?.includes('/auth/refresh') ||
+      originalRequest?.url?.includes('/auth/logout');
+
+    // Single-device policy: another device logged in, so this session is over.
+    const errorCode = (error.response?.data as any)?.details?.code;
+    if (error.response?.status === 401 && errorCode === 'session_invalidated') {
+      await forceLogout('session_invalidated');
+      return Promise.reject(Object.assign(error, { _sessionInvalidated: true }));
+    }
+
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isAuthEndpoint) {
       originalRequest._retry = true;
-      isRefreshing = true;
-
       try {
-        const refreshToken = await AsyncStorage.getItem('riderRefreshToken');
-        if (refreshToken) {
-          const res = await axios.post(`${api.defaults.baseURL?.toString().replace(/\/$/, '')}/api/v1/auth/refresh`, { refreshToken });
-          const newAccessToken = res.data.accessToken;
-          const newRefreshToken = res.data.refreshToken;
-          
-          if (newAccessToken) {
-            await AsyncStorage.setItem('riderToken', newAccessToken);
-          }
-          if (newRefreshToken) {
-            await AsyncStorage.setItem('riderRefreshToken', newRefreshToken);
-          }
-          
-          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-          processQueue(null, newAccessToken);
-          
-          return api(originalRequest);
-        } else {
-          processQueue(new Error('No refresh token'));
-          throw new Error('No refresh token');
-        }
-      } catch (refreshError) {
-        processQueue(refreshError, null);
-        await AsyncStorage.multiRemove(['riderToken', 'riderRefreshToken', 'riderId']);
-        const { store } = require('@/store');
-        const { logoutThunk } = require('@/features/auth/redux/authSlice');
-        store.dispatch(logoutThunk());
+        const newAccessToken = await executeTokenRefresh();
+        originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
+        return api(originalRequest);
+      } catch (refreshError: any) {
         return Promise.reject(refreshError);
-      } finally {
-        isRefreshing = false;
       }
     }
-    
+
     return Promise.reject(error);
   }
 );

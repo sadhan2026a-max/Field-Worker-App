@@ -1,44 +1,57 @@
 {
   "expo": {
-    "name": "SidhaHisab Rider",
-    "slug": "sidhahisab-rider",
+    "name": "SidhaHisab Field Operation",
+    "slug": "sidhahisab-field-operation",
     "version": "1.0.0",
     "orientation": "default",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/app-logo.png",
     "platforms": [
       "ios",
       "android",
       "web"
     ],
-    "scheme": "sidhahisabrider",
+    "scheme": "sidhahisabfieldoperation",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
+    "newArchEnabled": false,
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.sidhahisab.rider.app",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
-        "NSLocationWhenInUseUsageDescription": "SidhaHisab Rider uses your location to show your position on the map and calculate delivery routes.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "SidhaHisab Rider tracks your location in the background while you are on an active delivery so dispatch and customers can see your live position.",
-        "NSCameraUsageDescription": "SidhaHisab Rider uses the camera to capture proof of delivery photos."
+        "NSLocationWhenInUseUsageDescription": "SidhaHisab Field Operation uses your location to show your position on the map and calculate delivery routes.",
+        "NSCameraUsageDescription": "SidhaHisab Field Operation uses the camera to capture proof of delivery photos."
       }
     },
     "android": {
-      "package": "com.sidhahisab.rider.app",
-      "usesCleartextTraffic": true,
+      "allowBackup": false,
+      "package": "com.sidhahisab.fieldoperation.app",
+      "googleServicesFile": "./google-services.json",
+      "usesCleartextTraffic": false,
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#4B13AB",
+        "foregroundImage": "./assets/app-logo-padded.png"
       },
       "edgeToEdgeEnabled": true,
+      "softwareKeyboardLayoutMode": "pan",
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION",
-        "CAMERA"
+        "CAMERA",
+        "POST_NOTIFICATIONS"
+      ],
+      "notification": {
+        "icon": "./assets/notification-icon.png",
+        "color": "#10B981",
+        "defaultChannel": "order_alerts_v5"
+      },
+      "config": {
+        "googleMaps": {
+          "apiKey": ""
+        }
+      },
+      "blockedPermissions": [
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
       ]
     },
     "web": {
@@ -53,32 +66,47 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "SidhaHisab Rider uses the camera to capture proof of delivery photos."
+          "cameraPermission": "SidhaHisab Field Operation uses the camera to capture proof of delivery photos.",
+          "recordAudioAndroid": false
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "SidhaHisab Rider needs access to your photos to attach delivery proof images."
+          "photosPermission": "SidhaHisab Field Operation needs access to your photos to attach delivery proof images."
         }
       ],
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "SidhaHisab Rider uses your location to show your position on the map and calculate delivery routes.",
-          "locationAlwaysAndWhenInUsePermission": "SidhaHisab Rider tracks your location in the background during active deliveries."
+          "locationWhenInUsePermission": "SidhaHisab Field Operation uses your location to show your position on the map and calculate delivery routes.",
+          "isAndroidBackgroundLocationEnabled": false,
+          "isIosBackgroundLocationEnabled": false
         }
       ],
       [
         "expo-splash-screen",
         {
-          "image": "./assets/splash-icon.png",
+          "image": "./assets/splash.png",
           "imageWidth": 200,
           "resizeMode": "contain",
           "backgroundColor": "#ffffff"
         }
       ],
-      "expo-asset"
+      "expo-asset",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#10B981",
+          "defaultChannel": "order_alerts_v5",
+          "sounds": [
+            "./assets/sounds/new_order.wav",
+            "./assets/sounds/order_cancelled.wav"
+          ]
+        }
+      ],
+      "@react-native-community/datetimepicker"
     ],
     "experiments": {
       "typedRoutes": true
