@@ -2,21 +2,20 @@ import React from 'react';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { safeRouter } from '@/shared/utils/navigation';
-import { router } from 'expo-router';
 import { useRef, useState, useEffect } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View, KeyboardAvoidingView, Platform, Alert } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View, KeyboardAvoidingView, Platform } from 'react-native';
 import Toast from 'react-native-toast-message';
-import { orderTypeLabel, PAYMENT_TYPES } from '@/features/assignment/constants/orderTypeLabels';
+import { PAYMENT_TYPES, personLabel, proofTitle } from '@/features/assignment/constants/orderTypeLabels';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { ScreenLoader } from '@/components/ui/ScreenLoader';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
 import { SignaturePad, SignaturePadHandle } from '@/components/ui/SignaturePad';
-import { radius, spacing, typography, colors, useTheme } from '@/core/theme';
+import { radius, spacing, typography, useTheme } from '@/core/theme';
 
 import { useAssignment, useSaveDeliveryProof, useCompleteAssignment } from '@/hooks/useAssignments';
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
@@ -180,39 +179,37 @@ export function ProofScreen() {
     }
   };
 
-  const typeLabel = orderTypeLabel(assignment.type);
+  const signerLabel = `${personLabel(assignment.type)} signature`;
 
   return (
     <View style={styles.container}>
-      <AppStatusBar />
-      <Stack.Screen options={{ headerShown: true, title: `${assignment.code} · ${assignment.customer.name}` }} />
+      <JobHeader title={proofTitle(assignment.type)} assignment={assignment} step="proof" />
       <KeyboardAvoidingView 
         style={{ flex: 1 }} 
         // Android pans the window for the keyboard (app.json); 'height' here left a gap under the footer after the keyboard closed.
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
       >
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.sectionTitle}>{typeLabel} Proof</Text>
-        
         {requiresPhoto && (
           <Card style={styles.photoCard}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm }}>
-              <Text style={styles.label}>Photos ({photoUris.length})</Text>
-              {photoUris.length > 0 && (
-                <Pressable onPress={takePhoto} style={styles.addMoreButton}>
-                  <MaterialIcons name="add-a-photo" size={16} color={colors.primary} />
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitle}>Photos{photoUris.length > 0 ? ` (${photoUris.length}/${MAX_PHOTOS})` : ''}</Text>
+              <Text style={styles.requiredTag}>Required</Text>
+              {photoUris.length > 0 && photoUris.length < MAX_PHOTOS && (
+                <Pressable onPress={takePhoto} style={styles.addMoreButton} hitSlop={8}>
+                  <MaterialIcons name="add-a-photo" size={18} color={colors.primary} />
                   <Text style={styles.addMoreText}>Add</Text>
                 </Pressable>
               )}
             </View>
 
             {photoUris.length === 0 ? (
-              <Pressable style={styles.photoBox} onPress={takePhoto}>
-                <MaterialIcons name="photo-camera" size={32} color={colors.textSecondary} />
-                <View style={styles.cameraButton}>
-                  <MaterialIcons name="camera-alt" size={18} color={colors.textInverse} />
+              <Pressable style={styles.photoBox} onPress={takePhoto} accessibilityRole="button" accessibilityLabel="Take a photo">
+                <View style={styles.photoIconCircle}>
+                  <MaterialIcons name="photo-camera" size={26} color={colors.primary} />
                 </View>
+                <Text style={styles.photoPrompt}>Take a photo</Text>
+                <Text style={styles.photoHint}>Up to {MAX_PHOTOS} photos</Text>
               </Pressable>
             ) : (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.md }}>
@@ -234,12 +231,14 @@ export function ProofScreen() {
 
         {requiresSignature && (
           <Card style={styles.signatureCard}>
-            <View style={styles.signatureHeader}>
-              <Text style={styles.label}>Customer Signature</Text>
-              <Pressable onPress={clearSignature}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitle}>{signerLabel}</Text>
+              <Text style={styles.requiredTag}>Required</Text>
+              <Pressable onPress={clearSignature} hitSlop={8} style={styles.clearButton}>
                 <Text style={styles.clearLabel}>Clear</Text>
               </Pressable>
             </View>
+            <Text style={styles.signHint}>Ask the {personLabel(assignment.type).toLowerCase()} to sign inside the box.</Text>
             <SignaturePad
               ref={signaturePadRef}
               initialValue={assignment?.signatureUri || undefined}
@@ -251,14 +250,16 @@ export function ProofScreen() {
           </Card>
         )}
 
-        <Input
-          label="Notes (Optional)"
-          placeholder="Write notes here..."
-          multiline
-          style={styles.notesInput}
-          value={notes}
-          onChangeText={setNotes}
-        />
+        <Card style={styles.photoCard}>
+          <Text style={styles.cardTitle}>Notes <Text style={styles.optional}>(optional)</Text></Text>
+          <Input
+            placeholder="Anything the office should know"
+            multiline
+            style={styles.notesInput}
+            value={notes}
+            onChangeText={setNotes}
+          />
+        </Card>
       </ScrollView>
 
         <ScreenFooter>
@@ -277,15 +278,62 @@ export function ProofScreen() {
 const useStyles = (colors: any) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: colors.pageBackground,
   },
   content: {
     padding: spacing.lg,
-    gap: spacing.lg,
+    gap: spacing.md,
   },
-  sectionTitle: {
-    ...typography.h3,
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  cardTitle: {
+    ...typography.bodyMedium,
+    fontWeight: '700',
     color: colors.textPrimary,
+  },
+  optional: {
+    fontWeight: '400',
+    color: colors.textSecondary,
+  },
+  requiredTag: {
+    ...typography.caption,
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.warning,
+    backgroundColor: colors.warningLight,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  clearButton: {
+    marginLeft: 'auto',
+  },
+  signHint: {
+    ...typography.caption,
+    color: colors.textSecondary,
+  },
+  photoIconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: colors.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoPrompt: {
+    ...typography.bodyMedium,
+    fontWeight: '700',
+    color: colors.primary,
+    marginTop: spacing.sm,
+  },
+  photoHint: {
+    ...typography.caption,
+    color: colors.textSecondary,
+    marginTop: 2,
   },
   label: {
     ...typography.label,
@@ -296,11 +344,12 @@ const useStyles = (colors: any) => StyleSheet.create({
     gap: spacing.sm,
   },
   photoBox: {
-    height: 160,
+    height: 150,
     borderRadius: radius.md,
     backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -339,6 +388,7 @@ const useStyles = (colors: any) => StyleSheet.create({
     textAlignVertical: 'top',
   },
   addMoreButton: {
+    marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,

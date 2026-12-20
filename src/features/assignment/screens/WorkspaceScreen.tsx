@@ -414,8 +414,8 @@ export function WorkspaceScreen() {
           <>
             {/* ─── 1. Current Order Section (Live Order OR Searching for Orders) ─── */}
             <SectionTitle
-              icon={nextDelivery ? 'assignment' : 'search'}
-              title={nextDelivery ? 'Active Order' : (isAvailable ? 'Searching for Orders' : 'Offline')}
+              icon={nextDelivery ? (nextDelivery.status === 'pending' ? 'notifications-active' : 'assignment') : 'search'}
+              title={nextDelivery ? (nextDelivery.status === 'pending' ? 'New Offer' : 'Active Order') : (isAvailable ? 'Searching for Orders' : 'Offline')}
               isSearching={!nextDelivery && isAvailable}
               palette={palette}
               styles={styles}

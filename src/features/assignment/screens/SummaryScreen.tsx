@@ -1,13 +1,13 @@
 import { MaterialIcons } from '@expo/vector-icons';
-import { Stack, useLocalSearchParams, router } from 'expo-router';
-import { ScrollView, StyleSheet, Text, View, TouchableOpacity, Alert } from 'react-native';
+import { useLocalSearchParams, router } from 'expo-router';
+import { ScrollView, StyleSheet, Text, View, TouchableOpacity } from 'react-native';
 import Toast from 'react-native-toast-message';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ScreenLoader } from '@/components/ui/ScreenLoader';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
-import { radius, spacing, typography, colors, useTheme, FontFamily, FontSize } from '@/core/theme';
+import { radius, spacing, typography, useTheme, FontFamily, FontSize } from '@/core/theme';
 
 import { useAssignment, useCompleteAssignment, useVerifyOrderOtp } from '@/hooks/useAssignments';
 import { safeRouter } from '@/shared/utils/navigation';
@@ -138,10 +138,9 @@ export function SummaryScreen() {
 
   return (
     <View style={styles.container}>
-      <AppStatusBar />
-      <Stack.Screen options={{ headerShown: true, title: 'Job Summary' }} />
+      <JobHeader title="Review and finish" assignment={assignment} step="review" />
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.sectionTitle}>Review Job Completion</Text>
+        <Text style={styles.intro}>Check everything below, then finish the job.</Text>
 
         <Card style={styles.card}>
           <View style={styles.recapRow}>
@@ -149,7 +148,7 @@ export function SummaryScreen() {
               <MaterialIcons name={getAssignmentTypeIcon(assignment.type)} size={24} color={colors.primary} />
             </View>
             <View style={styles.recapTextContainer}>
-              <Text style={styles.recapLabel}>Assignment Type</Text>
+              <Text style={styles.recapLabel}>Job type</Text>
               <Text style={styles.recapValue}>{orderTypeLabel(assignment.type)}</Text>
             </View>
           </View>
@@ -366,15 +365,15 @@ export function SummaryScreen() {
 const useStyles = (colors: any) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: colors.pageBackground,
   },
   content: {
     padding: spacing.lg,
     gap: spacing.lg,
   },
-  sectionTitle: {
-    ...typography.h3,
-    color: colors.textPrimary,
+  intro: {
+    ...typography.body,
+    color: colors.textSecondary,
   },
   card: {
     padding: 0,

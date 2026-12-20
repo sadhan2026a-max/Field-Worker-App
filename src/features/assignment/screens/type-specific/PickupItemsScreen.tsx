@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
-import { useLocalSearchParams, router, Stack } from 'expo-router';
+import { useLocalSearchParams, router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/Button';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
 import { Input } from '@/components/ui/Input';
-import { spacing, typography, radius, colors, useTheme } from '@/core/theme';
+import { spacing, typography, radius, useTheme } from '@/core/theme';
 
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { recordPickupQuantities } from '@/features/assignment/api/assignmentService';
@@ -81,17 +81,10 @@ export function PickupItemsScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      <AppStatusBar />
-      <Stack.Screen options={{ headerShown: false }} />
+    <SafeAreaView style={styles.container} edges={['bottom']}>
+      <JobHeader title="Collect items" assignment={assignment} step="items" />
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.xs }}>
-          <Pressable onPress={() => router.back()} style={{ marginRight: spacing.sm, marginLeft: -8, padding: spacing.xs }}>
-            <MaterialIcons name="arrow-back" size={28} color={colors.textPrimary} />
-          </Pressable>
-          <Text style={[styles.title, { marginBottom: 0 }]}>Pickup Items</Text>
-        </View>
-        <Text style={styles.subtitle}>Confirm items to collect for order {assignment?.code}</Text>
+        <Text style={styles.subtitle}>Check each item as you collect it.</Text>
 
         {assignment?.items && assignment.items.length > 0 ? (
           assignment.items.map(item => (
@@ -140,7 +133,7 @@ export function PickupItemsScreen() {
 }
 
 const useStyles = (colors: any) => StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.background },
+  container: { flex: 1, backgroundColor: colors.pageBackground },
   content: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xxxl },
   title: { ...typography.h2,
     color: colors.textPrimary, marginBottom: spacing.xs },

@@ -1,20 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, Alert, Pressable } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
-import { useLocalSearchParams, Stack, router } from 'expo-router';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, Alert } from 'react-native';
+import { useLocalSearchParams, router } from 'expo-router';
 import { safeRouter } from '@/shared/utils/navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Toast from 'react-native-toast-message';
 
 import { Button } from '@/components/ui/Button';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { spacing, typography, palette, useTheme } from '@/core/theme';
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { getChecklist, saveChecklist } from '@/features/assignment/api/assignmentService';
 import { toApiError } from '@/shared/utils/apiError';
 import { ChecklistItem, ChecklistTemplateItem } from '@/features/assignment/types/Assignment';
 import { DynamicField } from '@/features/assignment/components/DynamicField';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
 import { validateChecklistItem } from '@/features/assignment/utils/validation';
 import { useAppDispatch } from '@/store/hooks';
 
@@ -200,18 +199,21 @@ export function ChecklistScreen() {
     );
   }
 
+  const required = templates.filter((t) => t.isRequired);
+  const requiredDone = required.filter((t) => items[t.id] && validateChecklistItem(t, items[t.id]).isValid).length;
+
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      <AppStatusBar />
-      <Stack.Screen options={{ headerShown: false }} />
+    <SafeAreaView style={styles.container} edges={['bottom']}>
+      <JobHeader title="Checklist" assignment={assignment} step="checklist" />
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.xs }}>
-          <Pressable onPress={() => router.back()} style={{ marginRight: spacing.sm, marginLeft: -8, padding: spacing.xs }}>
-            <MaterialIcons name="arrow-back" size={25} color={colors.textPrimary} />
-          </Pressable>
-          <Text style={[styles.title, { marginBottom: 0 }]}>Checklist</Text>
-        </View>
-        <Text style={styles.subtitle}>Order {assignment?.code}</Text>
+        {required.length > 0 && (
+          <View style={styles.progressRow}>
+            <Text style={styles.progressText}>Answer each question. Required ones are marked *.</Text>
+            <Text style={[styles.progressCount, requiredDone === required.length && { color: colors.primary }]}>
+              {requiredDone}/{required.length}
+            </Text>
+          </View>
+        )}
 
         {templates.length === 0 ? (
           <View style={styles.emptyState}>
@@ -248,7 +250,22 @@ export function ChecklistScreen() {
 const useStyles = (colors: any) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background
+    backgroundColor: colors.pageBackground,
+  },
+  progressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  progressText: {
+    ...typography.caption,
+    flex: 1,
+    color: colors.textSecondary,
+  },
+  progressCount: {
+    ...typography.bodyMedium,
+    fontWeight: '700',
+    color: colors.textSecondary,
   },
   center: {
     justifyContent: 'center',
@@ -257,8 +274,8 @@ const useStyles = (colors: any) => StyleSheet.create({
   },
   content: {
     paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
-    paddingBottom: 100
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.xxl
   },
   title: {
     ...typography.h3,

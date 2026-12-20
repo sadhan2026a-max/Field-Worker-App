@@ -17,6 +17,7 @@ import { addressLabel, codLabel, orderTypeLabel, personLabel } from '@/features/
 import { useTheme } from '@/core/theme';
 import { useCurrentLocation } from '@/shared/utils/location';
 import { DistanceDisplay } from '@/features/assignment/components/DistanceDisplay';
+import { useSecondsUntil, formatCountdown } from '@/features/assignment/hooks/useSecondsUntil';
 
 interface BookingCardProps {
   assignment: Assignment;
@@ -28,6 +29,9 @@ export function BookingCard({ assignment }: BookingCardProps) {
   const currentLocation = useCurrentLocation();
 
   const [showItemsModal, setShowItemsModal] = useState(false);
+  // An offer carries only type, amount and payment; name, address and items come after Accept.
+  const isOffer = assignment.status === 'pending';
+  const secondsLeft = useSecondsUntil(isOffer ? assignment.offerExpiresAt : undefined);
 
   // Display a concise order ID in the card header.
   const orderId = assignment.code && assignment.code !== 'N/A' ? assignment.code : assignment.id || 'N/A';
@@ -135,6 +139,12 @@ export function BookingCard({ assignment }: BookingCardProps) {
             <Text style={styles.cancelledBadgeText}>CANCELLED</Text>
           </View>
         )}
+        {isOffer && secondsLeft !== null && (
+          <View style={styles.timerBadge}>
+            <MaterialIcons name="timer" size={13} color="#FFFFFF" />
+            <Text style={styles.timerBadgeText}>{secondsLeft <= 0 ? 'Time up' : formatCountdown(secondsLeft)}</Text>
+          </View>
+        )}
       </View>
 
       <View style={styles.cardBody}>
@@ -155,6 +165,15 @@ export function BookingCard({ assignment }: BookingCardProps) {
 
         <View style={styles.divider} />
 
+        {isOffer ? (
+          <View style={styles.offerNotice}>
+            <MaterialIcons name="lock-outline" size={18} color={colors.textSecondary} />
+            <Text style={styles.offerNoticeText}>
+              {personLabel(assignment.type)} name, address and items are shown after you accept.
+            </Text>
+          </View>
+        ) : (
+        <>
         {/* ─── 3. ADDRESS SECTION ─── */}
         <View style={styles.sectionContainer}>
           <Text style={[styles.sectionTitleThemed, { marginBottom: 6 }]}>{addressLabel(assignment.type)}</Text>
@@ -181,6 +200,8 @@ export function BookingCard({ assignment }: BookingCardProps) {
             </View>
           )}
         </View>
+        </>
+        )}
 
         <View style={styles.divider} />
 
@@ -213,6 +234,8 @@ export function BookingCard({ assignment }: BookingCardProps) {
           </View>
         </View>
 
+        {!isOffer && (
+        <>
         <View style={styles.divider} />
 
         {/* ─── 6. REMARKS / INSTRUCTIONS ─── */}
@@ -290,6 +313,8 @@ export function BookingCard({ assignment }: BookingCardProps) {
             <Text style={styles.pillButtonText}>View Order Items</Text>
           </TouchableOpacity>
         </View>
+        </>
+        )}
       </View>
 
       {/* ─── ORDER ITEMS MODAL ─── */}
@@ -374,6 +399,39 @@ const useStyles = (colors: any, isDark: boolean) =>
     },
     headerBannerCancelled: {
       backgroundColor: '#DC2626',
+    },
+    timerBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      backgroundColor: 'rgba(255, 255, 255, 0.22)',
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 999,
+    },
+    timerBadgeText: {
+      color: '#FFFFFF',
+      fontSize: 13,
+      fontWeight: '700',
+      fontVariant: ['tabular-nums'],
+    },
+    offerNotice: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      padding: 12,
+      marginHorizontal: 14,
+      marginVertical: 12,
+      borderRadius: 12,
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC',
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : '#EEF2F6',
+    },
+    offerNoticeText: {
+      flex: 1,
+      fontSize: 13.5,
+      lineHeight: 19,
+      color: colors.textSecondary,
     },
     cancelledBadge: {
       flexDirection: 'row',

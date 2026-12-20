@@ -27,6 +27,8 @@ export const lightColors = {
   primaryLight: palette.greenLight,
 
   background: '#FFFFFF',
+  // Behind cards on job and detail screens, so white cards stand out.
+  pageBackground: '#F3F4F6',
   surface: palette.white,
   border: palette.grey200,
 
@@ -59,6 +61,7 @@ export const darkTheme = {
   name: 'darkTheme',
   headerGradient: ['#121212', '#121212'],
   background: '#121212',
+  pageBackground: '#121212',
   surface: '#1E1E1E',
   border: '#333333',
   textPrimary: '#FFFFFF',

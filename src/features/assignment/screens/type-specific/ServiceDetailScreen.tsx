@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TextInput, ScrollView, KeyboardAvoidingView, Platform, Keyboard, Pressable } from 'react-native';
-import { useLocalSearchParams, Stack, router } from 'expo-router';
+import { View, Text, StyleSheet, TextInput, ScrollView, KeyboardAvoidingView, Platform, Keyboard } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { safeRouter } from '@/shared/utils/navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/Button';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
-import { spacing, typography, palette, colors, useTheme } from '@/core/theme';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
+import { spacing, typography, palette, useTheme } from '@/core/theme';
 
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { saveServiceDetail } from '@/features/assignment/api/assignmentService';
@@ -132,27 +132,19 @@ export function ServiceDetailScreen() {
   const partsTotal = parts.reduce((sum, p) => sum + (p.quantity * p.unitPrice), 0);
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      <AppStatusBar />
-      <Stack.Screen options={{ headerShown: false }} />
+    <SafeAreaView style={styles.container} edges={['bottom']}>
+      <JobHeader title="Service details" assignment={assignment} step="service" />
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         // Android pans the window for the keyboard (app.json); 'height' here left a gap under the footer after the keyboard closed.
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
       >
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={[styles.content, { paddingBottom: isKeyboardVisible ? spacing.lg : 100 }]}
           keyboardShouldPersistTaps="handled"
         >
-          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.xs }}>
-            <Pressable onPress={() => router.back()} style={{ marginRight: spacing.sm, marginLeft: -8, padding: spacing.xs }}>
-              <MaterialIcons name="arrow-back" size={28} color={colors.textPrimary} />
-            </Pressable>
-            <Text style={[styles.title, { marginBottom: 0 }]}>Service Visit</Text>
-          </View>
-          <Text style={styles.subtitle}>Order {assignment?.code}</Text>
+          <Text style={styles.subtitle}>Record the work done on this visit.</Text>
 
           <Text style={styles.sectionTitle}>1. Diagnosis</Text>
           <View style={styles.infoBox}>
@@ -221,7 +213,7 @@ export function ServiceDetailScreen() {
 }
 
 const useStyles = (colors: any) => StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.background },
+  container: { flex: 1, backgroundColor: colors.pageBackground },
   content: { padding: spacing.lg, paddingBottom: 100 },
   title: {
     ...typography.h2,

@@ -1,9 +1,9 @@
 import React, { useState, useRef } from 'react';
 import { View, Text, StyleSheet, TextInput, Pressable, Platform, Modal, ScrollView, Image, KeyboardAvoidingView, TouchableOpacity, Keyboard } from 'react-native';
-import { MaterialIcons, Feather } from '@expo/vector-icons';
+import { MaterialIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { spacing, typography, palette, useTheme, radius } from '@/core/theme';
+import { spacing, typography, useTheme, radius } from '@/core/theme';
 import { ChecklistTemplateItem, ChecklistItem } from '@/features/assignment/types/Assignment';
 import { ValidationResult, validateChecklistItem } from '@/features/assignment/utils/validation';
 import { SignaturePad, SignaturePadHandle } from '@/components/ui/SignaturePad';
@@ -111,32 +111,22 @@ export function DynamicField({ template, item, onChange, onNotesChange, showErro
         );
 
       case 'Radio':
+        // Choices as chips that wrap: short answers sit side by side instead of one per row.
         return (
-          <View style={styles.radioGroup}>
-            {template.options?.map((opt, index) => {
-              const isLast = index === template.options!.length - 1;
+          <View style={styles.chipGroup} accessibilityRole="radiogroup">
+            {template.options?.map((opt) => {
+              const selected = item.value === opt;
               return (
-                <View key={opt} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Pressable style={[styles.radioRow, { flex: 1 }]} onPress={() => onChange(opt)}>
-                    <MaterialIcons
-                      name={item.value === opt ? "radio-button-checked" : "radio-button-unchecked"}
-                      size={24}
-                      color={item.value === opt ? colors.primary : colors.textSecondary}
-                    />
-                    <Text style={styles.radioText}>{opt}</Text>
-                  </Pressable>
-                  {isLast && (
-                    <Pressable
-                      onPress={() => { setTempRemarks(item.notes || ''); setShowRemarksModal(true); }}
-                      style={{ flexDirection: 'row', alignItems: 'center', marginLeft: 8 }}
-                    >
-                      <MaterialIcons name="edit" size={16} color={colors.primary} style={{ marginRight: 4 }} />
-                      <Text style={{ ...typography.caption, color: colors.primary, fontWeight: 'bold' }}>
-                        {item.notes ? 'Edit remarks' : 'Add remarks'}
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
+                <Pressable
+                  key={opt}
+                  onPress={() => onChange(opt)}
+                  style={[styles.chip, selected && styles.chipSelected]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected }}
+                >
+                  {selected && <MaterialIcons name="check" size={16} color={colors.primary} />}
+                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{opt}</Text>
+                </Pressable>
               );
             })}
           </View>
@@ -291,17 +281,37 @@ export function DynamicField({ template, item, onChange, onNotesChange, showErro
 
   const isAnswered = item.value !== null && item.value !== undefined && String(item.value).trim() !== '';
   const answeredYes = String(item.value) === 'true';
-  const answeredNo = String(item.value) === 'false';
+
+  const openRemarks = () => { setTempRemarks(item.notes || ''); setShowRemarksModal(true); };
+  const toggleCheckbox = () => onChange(!answeredYes);
 
   return (
     <View style={[styles.container, isAnswered && styles.containerChecked]}>
-      <View style={[styles.headerRow, itemType === 'Checkbox' && { marginBottom: 0, alignItems: 'flex-start' }]}>
-        <Text style={styles.label}>
-          {template.label}{template.isRequired && <Text style={styles.required}> *</Text>}
-        </Text>
+      <View style={[styles.headerRow, itemType === 'Checkbox' && { marginBottom: 0 }]}>
+        {/* A checkbox question toggles when its text is tapped, not only the box. */}
+        <Pressable
+          style={styles.labelPress}
+          onPress={itemType === 'Checkbox' ? toggleCheckbox : undefined}
+          disabled={itemType !== 'Checkbox'}
+        >
+          <Text style={styles.label}>
+            {template.label}{template.isRequired && <Text style={styles.required}> *</Text>}
+          </Text>
+        </Pressable>
+
+        {/* Remarks are optional: a small icon instead of a link on every question. */}
+        <Pressable
+          onPress={openRemarks}
+          hitSlop={8}
+          style={styles.remarksButton}
+          accessibilityRole="button"
+          accessibilityLabel={item.notes ? 'Edit remarks' : 'Add remarks'}
+        >
+          <MaterialIcons name={item.notes ? 'chat' : 'chat-bubble-outline'} size={19} color={item.notes ? colors.primary : colors.textSecondary} />
+        </Pressable>
 
         {itemType === 'Checkbox' && (
-          <Pressable onPress={() => onChange(!answeredYes)} style={{ marginTop: -2, marginLeft: 12 }}>
+          <Pressable onPress={toggleCheckbox} hitSlop={8} style={{ marginLeft: 10 }} accessibilityRole="checkbox" accessibilityState={{ checked: answeredYes }}>
             <MaterialIcons
               name={answeredYes ? "check-box" : "check-box-outline-blank"}
               size={26}
@@ -317,22 +327,12 @@ export function DynamicField({ template, item, onChange, onNotesChange, showErro
         </View>
       )}
 
-      {itemType !== 'Radio' && (
-        <Pressable
-          onPress={() => { setTempRemarks(item.notes || ''); setShowRemarksModal(true); }}
-          style={{ marginTop: 4, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-end' }}
-        >
-          <MaterialIcons name="edit" size={16} color={colors.primary} style={{ marginRight: 4 }} />
-          <Text style={{ ...typography.caption, color: colors.primary, fontWeight: 'bold' }}>
-            {item.notes ? 'Edit remarks' : 'Add remarks'}
+      {item.notes ? (
+        <Pressable onPress={openRemarks} style={styles.notesRow}>
+          <Text style={styles.notesText} numberOfLines={2}>
+            <Text style={styles.notesLabel}>Remarks: </Text>{item.notes}
           </Text>
         </Pressable>
-      )}
-
-      {item.notes ? (
-        <Text style={{ ...typography.caption, marginTop: 4, color: colors.textSecondary, fontStyle: 'italic', textAlign: 'right' }}>
-          "{item.notes}"
-        </Text>
       ) : null}
 
       {!validation.isValid && validation.errorMessage && showErrors && (
@@ -395,8 +395,8 @@ export function DynamicField({ template, item, onChange, onNotesChange, showErro
 const useStyles = (colors: any) => StyleSheet.create({
   container: {
     backgroundColor: colors.surface,
-    padding: spacing.sm,
-    paddingVertical: 10,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
@@ -414,8 +414,6 @@ const useStyles = (colors: any) => StyleSheet.create({
   },
   label: {
     ...typography.bodyMedium,
-    flex: 1,
-    marginRight: spacing.sm,
     color: colors.textPrimary,
     fontSize: 15,
   },
@@ -439,7 +437,27 @@ const useStyles = (colors: any) => StyleSheet.create({
     borderColor: '#C0C0C0', // A slightly darker grey for better visibility
     backgroundColor: 'transparent',
   },
-  fieldWrapper: { marginBottom: spacing.sm },
+  fieldWrapper: { marginTop: 4, marginBottom: 2 },
+  labelPress: { flex: 1 },
+  remarksButton: { padding: 2, marginLeft: spacing.sm },
+  notesRow: { marginTop: 6 },
+  notesText: { ...typography.caption, color: colors.textSecondary },
+  notesLabel: { fontWeight: '600', color: colors.textPrimary },
+  chipGroup: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  chipSelected: { borderColor: colors.primary, backgroundColor: colors.primaryLight },
+  chipText: { ...typography.body, color: colors.textPrimary },
+  chipTextSelected: { color: colors.primary, fontWeight: '700' },
   input: {
     backgroundColor: colors.background,
     borderWidth: 1,
@@ -454,8 +472,7 @@ const useStyles = (colors: any) => StyleSheet.create({
   errorText: {
     ...typography.caption,
     color: colors.danger,
-    marginTop: -spacing.xs,
-    marginBottom: spacing.sm,
+    marginTop: 6,
   },
   notesInput: {
     backgroundColor: colors.background,
@@ -466,14 +483,6 @@ const useStyles = (colors: any) => StyleSheet.create({
     ...typography.caption,
     color: colors.textPrimary,
   },
-  radioGroup: { gap: spacing.sm },
-  radioRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: 4,
-  },
-  radioText: { ...typography.body, color: colors.textPrimary },
   dropdownSelector: {
     flexDirection: 'row',
     alignItems: 'center',

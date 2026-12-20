@@ -400,12 +400,12 @@ export function AssignmentDetailScreen() {
   // Header Title matching the completed/active status
   const screenTitle =
     assignment.status === 'completed'
-      ? 'Completed Bookings'
+      ? 'Completed job'
       : assignment.status === 'pending'
-      ? 'Pending Bookings'
+      ? 'New offer'
       : assignment.status === 'cancelled'
-      ? 'Cancelled Booking'
-      : 'Order Details';
+      ? 'Cancelled job'
+      : 'Job details';
 
   const timelineItems = [...(assignment.timeline || [])];
   if (assignment.status === 'cancelled' && !timelineItems.some((item) => item.status.toLowerCase().includes('cancel'))) {

@@ -14,7 +14,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState, Component, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Toast from 'react-native-toast-message';
 import { Provider } from 'react-redux';
 import { useFonts } from 'expo-font';
@@ -552,89 +552,66 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
   );
 }
 
+type ToastKind = 'success' | 'error' | 'warning' | 'info';
+
+const TOAST_ICONS: Record<ToastKind, keyof typeof MaterialIcons.glyphMap> = {
+  success: 'check-circle',
+  error: 'error',
+  warning: 'warning',
+  info: 'info',
+};
+
+/**
+ * One toast look for every type: a solid card with a coloured icon and edge, so it reads on any
+ * background (a green toast on the green job header used to disappear).
+ */
+function AppToast({ kind, text1, text2 }: { kind: ToastKind; text1?: string; text2?: string }) {
+  const { isDark, colors } = useTheme();
+  const accent = {
+    success: colors.primary,
+    error: '#DC2626',
+    warning: colors.warning,
+    info: colors.info,
+  }[kind];
+  const fallbackTitle = { success: 'Done', error: 'Error', warning: 'Warning', info: 'Note' }[kind];
+
+  return (
+    <View style={{
+      alignSelf: 'center',
+      width: '92%',
+      backgroundColor: isDark ? '#1F2937' : '#FFFFFF',
+      borderRadius: 12,
+      borderLeftWidth: 4,
+      borderLeftColor: accent,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      flexDirection: 'row',
+      alignItems: 'center',
+      shadowColor: '#000',
+      shadowOpacity: 0.15,
+      shadowRadius: 10,
+      shadowOffset: { width: 0, height: 4 },
+      elevation: 6,
+    }}>
+      <MaterialIcons name={TOAST_ICONS[kind]} size={22} color={accent} />
+      <View style={{ marginLeft: 10, flex: 1 }}>
+        <Text style={{ color: colors.textPrimary, fontWeight: 'bold', fontSize: 14 }}>{text1 || fallbackTitle}</Text>
+        {text2 ? <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>{text2}</Text> : null}
+      </View>
+    </View>
+  );
+}
+
 const toastConfig = {
-  error: (props: any) => {
-    const { isDark } = useTheme();
-    const bg = isDark ? '#7f1d1d' : '#DC2626';
-    const text1 = '#FFFFFF';
-    const text2 = 'rgba(255, 255, 255, 0.9)';
-
-    return (
-      <View style={{
-        alignSelf: 'center',
-        backgroundColor: bg,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        borderRadius: 12,
-        flexDirection: 'row',
-        alignItems: 'center',
-        minWidth: 200,
-        maxWidth: '90%',
-      }}>
-        <MaterialIcons name="error" size={20} color="#FFFFFF" />
-        <View style={{ marginLeft: 10, flex: 1 }}>
-          <Text style={{ color: text1, fontWeight: 'bold', fontSize: 13 }}>{props.text1 || 'Error'}</Text>
-          {props.text2 ? <Text style={{ color: text2, fontSize: 12, marginTop: 1 }}>{props.text2}</Text> : null}
-        </View>
-      </View>
-    );
-  },
-  success: (props: any) => {
-    const { isDark, colors } = useTheme();
-    const bg = colors.primary;
-    const text1 = '#FFFFFF';
-    const text2 = 'rgba(255, 255, 255, 0.9)';
-
-    return (
-      <View style={{
-        alignSelf: 'center',
-        backgroundColor: bg,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        borderRadius: 12,
-        flexDirection: 'row',
-        alignItems: 'center',
-        minWidth: 200,
-        maxWidth: '90%',
-      }}>
-        <MaterialIcons name="check-circle" size={20} color="#FFFFFF" />
-        <View style={{ marginLeft: 10, flex: 1 }}>
-          <Text style={{ color: text1, fontWeight: 'bold', fontSize: 13 }}>{props.text1}</Text>
-          {props.text2 ? <Text style={{ color: text2, fontSize: 12, marginTop: 1 }}>{props.text2}</Text> : null}
-        </View>
-      </View>
-    );
-  },
-  warning: (props: any) => {
-    const { isDark, colors } = useTheme();
-    const bg = colors.warning;
-    const text1 = '#FFFFFF';
-    const text2 = 'rgba(255, 255, 255, 0.9)';
-
-    return (
-      <View style={{
-        alignSelf: 'center',
-        backgroundColor: bg,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        borderRadius: 12,
-        flexDirection: 'row',
-        alignItems: 'center',
-        minWidth: 200,
-        maxWidth: '90%',
-      }}>
-        <MaterialIcons name="warning" size={20} color="#FFFFFF" />
-        <View style={{ marginLeft: 10, flex: 1 }}>
-          <Text style={{ color: text1, fontWeight: 'bold', fontSize: 13 }}>{props.text1 || 'Warning'}</Text>
-          {props.text2 ? <Text style={{ color: text2, fontSize: 12, marginTop: 1 }}>{props.text2}</Text> : null}
-        </View>
-      </View>
-    );
-  }
+  success: (props: any) => <AppToast kind="success" text1={props.text1} text2={props.text2} />,
+  error: (props: any) => <AppToast kind="error" text1={props.text1} text2={props.text2} />,
+  warning: (props: any) => <AppToast kind="warning" text1={props.text1} text2={props.text2} />,
+  info: (props: any) => <AppToast kind="info" text1={props.text1} text2={props.text2} />,
 };
 
 function RootNavigator() {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
   const pathname = usePathname();
 
   useEffect(() => {
@@ -675,7 +652,8 @@ function RootNavigator() {
           <Stack.Screen name="assignment/[id]" options={{ headerShown: false, animation: 'default' }} />
         </Stack>
       </TabletWrapper>
-      <Toast position="bottom" bottomOffset={100} config={toastConfig} />
+      {/* Top, just under the status bar: at the bottom, toasts covered the screen's action buttons. */}
+      <Toast position="top" topOffset={insets.top + 8} config={toastConfig} />
     </>
   );
 }

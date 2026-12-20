@@ -1,14 +1,12 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TextInput, Pressable } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
-import { router, useLocalSearchParams } from 'expo-router';
+import { View, Text, StyleSheet, TextInput } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { safeRouter } from '@/shared/utils/navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/Button';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
-import { Input } from '@/components/ui/Input';
-import { spacing, typography, colors, useTheme } from '@/core/theme';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
+import { spacing, typography, useTheme } from '@/core/theme';
 
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { addOrderNote } from '@/features/assignment/api/assignmentService';
@@ -22,6 +20,7 @@ export function InspectionRemarksScreen() {
   const { colors } = useTheme();
   const styles = React.useMemo(() => useStyles(colors), [colors]);
   const { id } = useLocalSearchParams<{ id: string }>();
+  const { data: assignment } = useAssignment(id as string);
   const [remarks, setRemarks] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -45,16 +44,10 @@ export function InspectionRemarksScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      <AppStatusBar />
+    <SafeAreaView style={styles.container} edges={['bottom']}>
+      <JobHeader title="Final remarks" assignment={assignment} step="remarks" />
       <View style={styles.content}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.xs }}>
-          <Pressable onPress={() => router.back()} style={{ marginRight: spacing.sm, marginLeft: -8, padding: spacing.xs }} accessibilityLabel="Back">
-            <MaterialIcons name="arrow-back" size={28} color={colors.textPrimary} />
-          </Pressable>
-          <Text style={[styles.title, { marginBottom: 0 }]}>Inspection Remarks</Text>
-        </View>
-        <Text style={styles.subtitle}>Enter any final remarks before completing</Text>
+        <Text style={styles.subtitle}>Add any remarks for the office (optional).</Text>
 
         <TextInput
           style={styles.textArea}
@@ -76,7 +69,7 @@ export function InspectionRemarksScreen() {
 }
 
 const useStyles = (colors: any) => StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.background },
+  container: { flex: 1, backgroundColor: colors.pageBackground },
   content: { flex: 1, padding: spacing.lg },
   title: {
     ...typography.h2,

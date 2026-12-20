@@ -16,6 +16,7 @@ import { addAssignment } from '@/features/assignment/redux/assignmentSlice';
 import * as assignmentService from '@/features/assignment/api/assignmentService';
 import { useCurrentLocation, calculateDistanceKm } from '@/shared/utils/location';
 import { DistanceDisplay } from '@/features/assignment/components';
+import { useSecondsUntil, formatCountdown } from '@/features/assignment/hooks/useSecondsUntil';
 
 function getCardIcon(type: string, colors: any) {
   switch (type) {
@@ -53,6 +54,29 @@ function formatAssignmentType(type: string) {
     .split('_')
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
+}
+
+/** Offer line for the Tasks list: details stay hidden until accepted, so show the time left to accept. */
+function OfferRowDetails({ expiresAt, styles, colors }: { expiresAt?: string | null; styles: any; colors: any }) {
+  const secondsLeft = useSecondsUntil(expiresAt);
+  const urgent = secondsLeft !== null && secondsLeft < 60;
+  return (
+    <View style={styles.offerRow}>
+      <Text style={styles.offerRowTitle}>New offer · tap to view</Text>
+      <View style={styles.offerRowMeta}>
+        <MaterialIcons name="lock-outline" size={13} color={colors.textSecondary} />
+        <Text style={styles.offerRowText}>Customer and address shown after you accept</Text>
+      </View>
+      {secondsLeft !== null && (
+        <View style={styles.offerRowMeta}>
+          <MaterialIcons name="timer" size={13} color={urgent ? colors.danger : colors.warning} />
+          <Text style={[styles.offerRowText, { color: urgent ? colors.danger : colors.warning }]}>
+            {secondsLeft <= 0 ? 'Offer time is up' : `Accept within ${formatCountdown(secondsLeft)}`}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
 }
 
 // How many days back to load history from (the API filters by creation date).
@@ -325,9 +349,9 @@ export function AssignmentsScreen() {
                   <Card style={styles.card}>
                     {/* Left Side: Icon Circle */}
                     <View style={styles.cardIconContainer}>
-                      <View style={[styles.iconCircle, { backgroundColor: getCardIcon(item.status === 'pending' ? 'generic' : item.type, colors).bg }]}>
+                      <View style={[styles.iconCircle, { backgroundColor: getCardIcon(item.type, colors).bg }]}>
                         <MaterialIcons
-                          name={getCardIcon(item.status === 'pending' ? 'generic' : item.type, colors).icon}
+                          name={getCardIcon(item.type, colors).icon}
                           size={20}
                           color={palette.white}
                         />
@@ -343,7 +367,7 @@ export function AssignmentsScreen() {
                         ) : (
                           <Text style={styles.code} numberOfLines={1} ellipsizeMode="tail">Cancelled Order</Text>
                         )}
-                        {item.status !== 'pending' && item.code !== 'N/A' && (
+                        {item.code !== 'N/A' && (
                           <View style={styles.typeBadge}>
                             <Text style={styles.typeBadgeText}>{formatAssignmentType(item.type)}</Text>
                           </View>
@@ -352,7 +376,11 @@ export function AssignmentsScreen() {
                         <StatusBadge status={item.status} />
                       </View>
 
-                      {/* Customer Info */}
+                      {/* An offer has no customer or address until it is accepted: say so once, with the time left. */}
+                      {item.status === 'pending' ? (
+                        <OfferRowDetails expiresAt={item.offerExpiresAt} styles={styles} colors={colors} />
+                      ) : (
+                      <>
                       {item.customer.name !== 'N/A' && (
                         <Text style={styles.customerName}>{item.customer.name}</Text>
                       )}
@@ -368,6 +396,8 @@ export function AssignmentsScreen() {
                       <Text style={styles.address} numberOfLines={2}>
                         {item.customer.address}
                       </Text>
+                      </>
+                      )}
 
                       {/* Bottom Row (COD & Hint) */}
                       <View style={styles.cardBottomRow}>
@@ -553,6 +583,26 @@ const useStyles = (colors: any, isDark: boolean) => StyleSheet.create({
     fontFamily: FontFamily.bold,
     letterSpacing: 0.3,
     color: isDark ? '#94A3B8' : colors.textSecondary,
+  },
+  offerRow: {
+    gap: 3,
+  },
+  offerRowTitle: {
+    ...typography.bodyMedium,
+    fontSize: FontSize.small,
+    fontFamily: FontFamily.semiBold,
+    color: colors.textPrimary,
+    marginBottom: 1,
+  },
+  offerRowMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  offerRowText: {
+    ...typography.caption,
+    fontSize: FontSize.extraSmall,
+    color: colors.textSecondary,
   },
   customerName: {
     ...typography.bodyMedium,

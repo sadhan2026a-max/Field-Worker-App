@@ -97,6 +97,7 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
   const isBusy = acceptOffer.isPending || declineOffer.isPending || actionType !== null;
   const secondsLeft = useSecondsUntil(assignment.status === 'pending' ? assignment.offerExpiresAt : undefined);
   const isExpired = secondsLeft !== null && secondsLeft <= 0;
+  const isPending = assignment.status === 'pending';
   // The phone clock can differ from the server's, so Accept stays enabled at 0 and the server
   // decides (409 if really gone). A few seconds after 0, refresh so a gone offer leaves the screen.
   useEffect(() => {
@@ -235,9 +236,41 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
           <View style={styles.orderIdBadge}>
             <Text style={styles.orderIdText} numberOfLines={1}>{orderCode}</Text>
           </View>
+
+          {isPending && secondsLeft !== null && (
+            <View style={[styles.timerPill, (isExpired || secondsLeft < 60) && styles.timerPillUrgent]}>
+              <MaterialIcons name="timer" size={12} color={isExpired || secondsLeft < 60 ? '#DC2626' : '#B45309'} />
+              <Text style={[styles.timerText, (isExpired || secondsLeft < 60) && styles.timerTextUrgent]}>
+                {isExpired ? 'Time up' : formatCountdown(secondsLeft)}
+              </Text>
+            </View>
+          )}
         </View>
 
-        {/* ─── Waypoint & Destination Section ─── */}
+        {/* ─── Offer: only type, payment and time are known until it is accepted ─── */}
+        {isPending ? (
+          <View style={styles.offerBody}>
+            <Text style={styles.offerTitle}>New {typeDetails.label.toLowerCase()} job for you</Text>
+            <View style={styles.offerTiles}>
+              <View style={styles.offerTile}>
+                <MaterialIcons name={isCod ? 'payments' : 'verified'} size={18} color={isCod ? '#B45309' : '#059669'} />
+                <View style={styles.offerTileTextWrap}>
+                  <Text style={styles.offerTileLabel}>Payment</Text>
+                  <Text style={styles.offerTileValue} numberOfLines={1}>
+                    {isCod ? `Collect ₹${Number(displayAmount).toLocaleString('en-IN')}` : 'Prepaid'}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.offerTile}>
+                <MaterialIcons name="lock-outline" size={18} color={colors.textSecondary} />
+                <View style={styles.offerTileTextWrap}>
+                  <Text style={styles.offerTileLabel}>Customer & address</Text>
+                  <Text style={styles.offerTileValue} numberOfLines={1}>After you accept</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+        ) : (
         <View style={styles.routeSection}>
           <View style={styles.waypointColumn}>
             <View style={styles.pinDot} />
@@ -292,6 +325,7 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
             ) : null}
           </View>
         </View>
+        )}
 
         {/* ─── One-Tap Action Tools: Maps, Call, WhatsApp (Available after Acceptance) ─── */}
         {assignment.status !== 'pending' && (
@@ -332,11 +366,6 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
         {/* ─── Primary Action CTA Section ─── */}
         {assignment.status === 'pending' ? (
           <View>
-          {secondsLeft !== null && (
-            <Text style={{ textAlign: 'center', marginBottom: 8, color: isExpired ? '#DC2626' : colors.textSecondary }}>
-              {isExpired ? 'Offer time is up' : `Offer expires in ${formatCountdown(secondsLeft)}`}
-            </Text>
-          )}
           <View style={styles.dualActionRow}>
             <Pressable
               onPress={onDecline}
@@ -614,6 +643,66 @@ const useStyles = (colors: any, palette: OverviewThemePalette, isDark: boolean) 
   },
   codPaymentText: {
     color: isDark ? '#FBBF24' : '#B45309',
+  },
+  timerPill: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: isDark ? 'rgba(251, 191, 36, 0.12)' : '#FEF3C7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  timerPillUrgent: {
+    backgroundColor: isDark ? 'rgba(220, 38, 38, 0.15)' : '#FEE2E2',
+  },
+  timerText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: isDark ? '#FBBF24' : '#B45309',
+    fontVariant: ['tabular-nums'],
+  },
+  timerTextUrgent: {
+    color: '#DC2626',
+  },
+  offerBody: {
+    marginBottom: 12,
+  },
+  offerTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 15,
+    color: colors.textPrimary,
+    marginBottom: 10,
+  },
+  offerTiles: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  offerTile: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC',
+    borderWidth: 1,
+    borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : '#EEF2F6',
+  },
+  offerTileTextWrap: {
+    flex: 1,
+  },
+  offerTileLabel: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: colors.textSecondary,
+  },
+  offerTileValue: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 13,
+    color: colors.textPrimary,
+    marginTop: 1,
   },
   dualActionRow: {
     flexDirection: 'row',

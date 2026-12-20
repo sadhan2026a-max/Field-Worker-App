@@ -1,14 +1,13 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
-import { MaterialIcons } from '@expo/vector-icons';
-import { useLocalSearchParams, Stack, router } from 'expo-router';
+import { View, Text, StyleSheet, ScrollView } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { safeRouter } from '@/shared/utils/navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/Button';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
 
-import { spacing, typography, palette, colors, useTheme } from '@/core/theme';
+import { spacing, typography, useTheme } from '@/core/theme';
 
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 
@@ -23,17 +22,10 @@ export function DeliverProductsScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      <AppStatusBar />
-      <Stack.Screen options={{ headerShown: false }} />
+    <SafeAreaView style={styles.container} edges={['bottom']}>
+      <JobHeader title="Hand over items" assignment={assignment} step="items" />
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.xs }}>
-          <Pressable onPress={() => router.back()} style={{ marginRight: spacing.sm, marginLeft: -8, padding: spacing.xs }}>
-            <MaterialIcons name="arrow-back" size={28} color={colors.textPrimary} />
-          </Pressable>
-          <Text style={[styles.title, { marginBottom: 0 }]}>Deliver Products</Text>
-        </View>
-        <Text style={styles.subtitle}>Confirm items to handover for order {assignment?.code}</Text>
+        <Text style={styles.subtitle}>Check each item before you hand it over.</Text>
 
         {assignment?.items && assignment.items.length > 0 ? (
           <View style={styles.itemsList}>
@@ -59,8 +51,9 @@ export function DeliverProductsScreen() {
 
         {assignment && (
           <View style={styles.summaryCard}>
-            <Text style={styles.summaryLabel}>Total Amount Due</Text>
-            <Text style={styles.summaryValue}>₹{(assignment.totalAmount ?? 0).toLocaleString()}</Text>
+            {/* "Due" only when cash is to be collected here; a prepaid order just shows its total. */}
+            <Text style={styles.summaryLabel}>{(assignment.codAmount ?? 0) > 0 ? 'Amount to collect' : 'Order total (prepaid)'}</Text>
+            <Text style={styles.summaryValue}>₹{((assignment.codAmount ?? 0) > 0 ? assignment.codAmount ?? 0 : assignment.totalAmount ?? 0).toLocaleString('en-IN')}</Text>
           </View>
         )}
       </ScrollView>
@@ -73,7 +66,7 @@ export function DeliverProductsScreen() {
 }
 
 const useStyles = (colors: any) => StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.background },
+  container: { flex: 1, backgroundColor: colors.pageBackground },
   content: { padding: spacing.lg, paddingBottom: 100 },
   title: {
     ...typography.h2,

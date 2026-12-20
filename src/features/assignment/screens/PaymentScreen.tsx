@@ -1,6 +1,6 @@
 import React from 'react';
 import { MaterialIcons } from '@expo/vector-icons';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Toast from 'react-native-toast-message';
@@ -8,17 +8,16 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { ScreenLoader } from '@/components/ui/ScreenLoader';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
-import { radius, spacing, typography, colors, useTheme } from '@/core/theme';
+import { radius, spacing, typography, useTheme } from '@/core/theme';
 
 import { PaymentMode } from '@/domain/entities/Assignment';
 import { useAssignment, useConfirmPayment } from '@/hooks/useAssignments';
-import { useAppDispatch } from '@/store/hooks';
 import { safeRouter } from '@/shared/utils/navigation';
 import { addOrderNote } from '@/features/assignment/api/assignmentService';
 import { toApiError } from '@/shared/utils/apiError';
 import { keyForPayload, KeptKey } from '@/shared/utils/idempotency';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
 
 /**
  * Reads the amount the driver typed. Allows "1,500" and "1500.50"; returns null for anything
@@ -119,18 +118,20 @@ export function PaymentScreen() {
 
   return (
     <View style={styles.container}>
-      <AppStatusBar />
-      <Stack.Screen options={{ headerShown: true, title: `${assignment.code} · ${assignment.customer.name}` }} />
-      <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.sectionTitle}>Payment Collection</Text>
+      <JobHeader title="Collect payment" assignment={assignment} step="payment" />
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <View style={styles.dueCard}>
+          <View style={styles.dueIcon}>
+            <MaterialIcons name="payments" size={24} color={colors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.dueLabel}>Amount due</Text>
+            <Text style={styles.codAmount}>₹{(assignment.codAmount ?? 0).toLocaleString('en-IN')}</Text>
+          </View>
+        </View>
 
-        <Card style={styles.codCard}>
-          <Text style={styles.label}>Amount due</Text>
-          <Text style={styles.codAmount}>₹{(assignment.codAmount ?? 0).toLocaleString()}</Text>
-        </Card>
-
-        <View>
-          <Text style={styles.label}>Payment Mode</Text>
+        <Card style={styles.formCard}>
+          <Text style={styles.cardTitle}>How was it paid?</Text>
           <View style={styles.modeRow}>
             {PAYMENT_MODES.map((mode) => {
               const selected = paymentMode === mode.key;
@@ -146,32 +147,42 @@ export function PaymentScreen() {
               );
             })}
           </View>
-        </View>
 
-        <Input
-          label="Collected Amount"
-          keyboardType="numeric"
-          value={amountValue}
-          onChangeText={setReceivedAmount}
-        />
-
-        {paymentMode !== 'cash' && (
           <Input
-            label="Reference Number"
-            placeholder="Enter transaction ID or reference"
-            value={referenceNumber}
-            onChangeText={setReferenceNumber}
+            label="Amount collected (₹)"
+            keyboardType="numeric"
+            value={amountValue}
+            onChangeText={setReceivedAmount}
           />
-        )}
+          {isPartial && (
+            <View style={styles.partialRow}>
+              <MaterialIcons name="info-outline" size={16} color={colors.warning} />
+              <Text style={styles.partialText}>
+                Less than the amount due — it will be recorded as a part payment.
+              </Text>
+            </View>
+          )}
 
-        <Input
-          label="Customer Notes"
-          placeholder="Write notes here..."
-          multiline
-          style={styles.notesInput}
-          value={notes}
-          onChangeText={setNotes}
-        />
+          {paymentMode !== 'cash' && (
+            <Input
+              label="Transaction ID / reference"
+              placeholder="e.g. UPI reference number"
+              value={referenceNumber}
+              onChangeText={setReferenceNumber}
+            />
+          )}
+        </Card>
+
+        <Card style={styles.formCard}>
+          <Text style={styles.cardTitle}>Notes <Text style={styles.optional}>(optional)</Text></Text>
+          <Input
+            placeholder="Anything about this payment"
+            multiline
+            style={styles.notesInput}
+            value={notes}
+            onChangeText={setNotes}
+          />
+        </Card>
       </ScrollView>
 
       <ScreenFooter>
@@ -189,27 +200,60 @@ export function PaymentScreen() {
 const useStyles = (colors: any) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: colors.pageBackground,
   },
   content: {
     padding: spacing.lg,
-    gap: spacing.lg,
+    gap: spacing.md,
   },
-  sectionTitle: {
-    ...typography.h3,
-    color: colors.textPrimary,
+  dueCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.primaryLight,
+    borderWidth: 1,
+    borderColor: colors.primary + '33',
   },
-  label: {
-    ...typography.label,
+  dueIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dueLabel: {
+    ...typography.caption,
     color: colors.textSecondary,
-    marginBottom: spacing.sm,
-  },
-  codCard: {
-    gap: spacing.xs,
   },
   codAmount: {
     ...typography.h1,
     color: colors.primary,
+  },
+  formCard: {
+    gap: spacing.md,
+  },
+  cardTitle: {
+    ...typography.bodyMedium,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  optional: {
+    fontWeight: '400',
+    color: colors.textSecondary,
+  },
+  partialRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    marginTop: -spacing.xs,
+  },
+  partialText: {
+    ...typography.caption,
+    flex: 1,
+    color: colors.warning,
   },
   modeRow: {
     flexDirection: 'row',

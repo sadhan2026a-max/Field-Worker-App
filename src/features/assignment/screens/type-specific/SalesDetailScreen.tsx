@@ -1,16 +1,16 @@
 import React, { useState, useRef } from 'react';
-import { View, Text, StyleSheet, TextInput, ScrollView, Platform, Pressable } from 'react-native';
+import { View, Text, StyleSheet, TextInput, ScrollView, Pressable } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { useLocalSearchParams, Stack, router } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { safeRouter } from '@/shared/utils/navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/Button';
 import { ScreenFooter } from '@/components/ui/ScreenFooter';
-import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
-import { spacing, typography, colors, useTheme } from '@/core/theme';
+import { JobHeader } from '@/features/assignment/components/JobHeader';
+import { spacing, typography, useTheme } from '@/core/theme';
 
-import { useAssignment, useCompleteAssignment } from '@/features/assignment/hooks/useAssignments';
+import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { saveSalesDetail } from '@/features/assignment/api/assignmentService';
 import { SalesOutcome } from '@/features/assignment/types/Assignment';
 import Toast from 'react-native-toast-message';
@@ -141,17 +141,10 @@ export function SalesDetailScreen() {
     : true;
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      <AppStatusBar />
-      <Stack.Screen options={{ headerShown: false }} />
+    <SafeAreaView style={styles.container} edges={['bottom']}>
+      <JobHeader title="Visit notes" assignment={assignment} step="sales" />
       <ScrollView ref={scrollViewRef} contentContainerStyle={styles.content}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.xs }}>
-          <Pressable onPress={() => router.back()} style={{ marginRight: spacing.sm, marginLeft: -8, padding: spacing.xs }}>
-            <MaterialIcons name="arrow-back" size={28} color={colors.textPrimary} />
-          </Pressable>
-          <Text style={[styles.title, { marginBottom: 0 }]}>Sales Visit</Text>
-        </View>
-        <Text style={styles.subtitle}>Order {assignment?.code}</Text>
+        <Text style={styles.subtitle}>Note what was discussed and what happens next.</Text>
 
         <Text style={styles.label}>Meeting Notes <Text style={styles.asterisk}>*</Text></Text>
         <TextInput
@@ -231,7 +224,7 @@ export function SalesDetailScreen() {
 }
 
 const useStyles = (colors: any) => StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.background },
+  container: { flex: 1, backgroundColor: colors.pageBackground },
   content: { padding: spacing.lg, paddingBottom: 265 },
   title: {
     ...typography.h2,
