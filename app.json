@@ -23,6 +23,7 @@
       }
     },
     "android": {
+      "allowBackup": false,
       "package": "com.sidhahisab.fieldoperation.app",
       "googleServicesFile": "./google-services.json",
       "usesCleartextTraffic": false,

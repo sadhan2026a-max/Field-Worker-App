@@ -50,23 +50,51 @@ export function useLocationTracking() {
           return;
         }
 
-        const initial = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-        if (cancelled) return;
-        send(initial.coords, true);
-
-        const sub = await Location.watchPositionAsync(
-          { accuracy: Location.Accuracy.Balanced, distanceInterval: MOVE_DISTANCE_M },
-          (location) => send(location.coords),
-        );
-        if (cancelled) {
-          sub.remove();
-          return;
+        // The first fix can fail (GPS warming up, indoors, location just switched on). Tracking
+        // must still start: the watcher and the heartbeat below send a position once one exists.
+        try {
+          const initial = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          if (cancelled) return;
+          send(initial.coords, true);
+        } catch (error: any) {
+          console.warn('No first location fix yet:', error?.message);
         }
-        subscription = sub;
+        if (cancelled) return;
 
+        // The watcher can fail to start (location services off); the tick below retries it.
+        const startWatcher = async () => {
+          if (subscription || cancelled) return;
+          try {
+            const sub = await Location.watchPositionAsync(
+              { accuracy: Location.Accuracy.Balanced, distanceInterval: MOVE_DISTANCE_M },
+              (location) => send(location.coords),
+            );
+            if (cancelled) sub.remove();
+            else subscription = sub;
+          } catch (error: any) {
+            console.warn('Location watcher not started yet:', error?.message);
+          }
+        };
+
+        // Every minute: keep the watcher running, retry a position while there is none (one try at
+        // a time), and send a heartbeat so the server knows the driver is still online.
+        let fetching = false;
         heartbeat = setInterval(() => {
-          if (lastCoords) send(lastCoords, true);
-        }, HEARTBEAT_MS);
+          void startWatcher();
+          if (lastCoords) {
+            if (Date.now() - lastSentAt >= HEARTBEAT_MS) send(lastCoords, true);
+            return;
+          }
+          if (fetching) return;
+          fetching = true;
+          Location.getLastKnownPositionAsync()
+            .then((p) => p ?? Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }))
+            .then((p) => { if (!cancelled && p && !lastCoords) send(p.coords, true); })
+            .catch(() => {})
+            .finally(() => { fetching = false; });
+        }, 60_000);
+
+        await startWatcher();
       } catch (error: any) {
         console.warn('Error starting location tracking:', error?.message);
       }

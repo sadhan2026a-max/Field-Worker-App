@@ -94,11 +94,30 @@ const appReducer = combineReducers({
  * The auth slice handles logout itself (it records why the driver was signed out), and
  * assignment.isHydrated is kept so the persistence middleware keeps working.
  */
+// Each logout starts a new session. An order request started in an earlier session (tracked by the
+// thunk's requestId) must not bring the previous driver's orders back when it finishes later.
+let sessionEpoch = 0;
+const requestEpochs = new Map<string, number>();
+
 const rootReducer: typeof appReducer = (state, action) => {
   if (state && action.type === 'auth/logout/fulfilled') {
+    sessionEpoch += 1;
+    requestEpochs.clear();
     const wasHydrated = state.assignment?.isHydrated ?? false;
     const next = appReducer({ auth: state.auth } as any, action);
     return { ...next, assignment: { ...next.assignment, isHydrated: wasHydrated } };
+  }
+  const requestId: string | undefined = (action as any)?.meta?.requestId;
+  if (requestId && typeof action.type === 'string' && action.type.startsWith('assignment/')) {
+    if (action.type.endsWith('/pending')) {
+      requestEpochs.set(requestId, sessionEpoch);
+    } else if (action.type.endsWith('/fulfilled') || action.type.endsWith('/rejected')) {
+      const startedIn = requestEpochs.get(requestId);
+      requestEpochs.delete(requestId);
+      // Started before the last logout: its result belongs to the previous driver.
+      if (startedIn === undefined && sessionEpoch > 0) return state as ReturnType<typeof appReducer>;
+      if (startedIn !== undefined && startedIn !== sessionEpoch) return state as ReturnType<typeof appReducer>;
+    }
   }
   return appReducer(state, action);
 };

@@ -62,6 +62,7 @@ export const initAuth = createAsyncThunk<Driver | null>(
 import { AxiosError } from 'axios';
 
 import { clearAssignments, autoSyncTodayOrdersThunk } from '@/features/assignment/redux/assignmentSlice';
+import { clearAllLifetimeHistory } from '@/features/assignment/api/assignmentService';
 
 /** Login with phone + password */
 export const loginThunk = createAsyncThunk<
@@ -77,6 +78,7 @@ export const loginThunk = createAsyncThunk<
     // If a DIFFERENT driver logs in, clear the previous driver's data
     if (previousDriverId && previousDriverId !== String(driver.id)) {
       await AsyncStorage.multiRemove(['persisted_assignments', 'persisted_workspace_summary']);
+      await clearAllLifetimeHistory();
       dispatch(clearAssignments());
     }
 
@@ -103,7 +105,10 @@ export const loginThunk = createAsyncThunk<
     if (err instanceof AxiosError) {
       // Single-device policy: someone logged in from another device
       const errorCode = err.response?.data?.details?.code;
-      if (errorCode === 'session_invalidated' || (err as any)._sessionInvalidated) {
+      if (!err.response) {
+        // No answer from the server: say so, so the driver doesn't think the PIN is wrong.
+        errorMessage = "Can't reach the server. Check your internet connection and try again.";
+      } else if (errorCode === 'session_invalidated' || (err as any)._sessionInvalidated) {
         errorMessage = 'Your account was logged in on another device. Please login again.';
       } else if (err.response?.status === 404) {
         errorMessage = 'Account does not exist.';
@@ -161,6 +166,8 @@ export const logoutThunk = createAsyncThunk<LogoutReason | null, { reason?: Logo
     } catch (e) {
       logger.warn('auth', 'Failed to clear persisted storage on logout', e);
     }
+    // Past orders hold customer names, addresses, payments and checklist answers (e.g. lab samples).
+    await clearAllLifetimeHistory();
 
     logger.info('auth', 'Logout complete');
     return (args && args.reason) || null;

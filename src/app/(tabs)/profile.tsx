@@ -8,7 +8,8 @@ import { Button } from '@/shared/components/ui/Button';
 import { Card } from '@/shared/components/ui/Card';
 import { Avatar } from '@/shared/components/ui/Avatar';
 import { colors, spacing, typography, palette, FontFamily, useTheme } from '@/core/theme';
-import { logoutThunk, selectDriver } from '@/features/auth/redux/authSlice';
+import { logoutThunk, selectDriver, selectTenant } from '@/features/auth/redux/authSlice';
+import { orderTypeLabel } from '@/features/assignment/constants/orderTypeLabels';
 import { selectWorkspaceSummary, fetchWorkspaceSummary, selectAssignments } from '@/features/assignment/redux/assignmentSlice';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { useIsFocused } from '@react-navigation/native';
@@ -19,6 +20,7 @@ export default function ProfileScreen() {
   const { theme, colors, isDark, setTheme } = useTheme();
   const styles = React.useMemo(() => useStyles(colors), [colors]);
   const driver = useAppSelector(selectDriver);
+  const tenant = useAppSelector(selectTenant);
   const workspaceSummary = useAppSelector(selectWorkspaceSummary);
   const assignments = useAppSelector(selectAssignments);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -110,7 +112,7 @@ export default function ProfileScreen() {
                       driver.assignableOrderTypes.map((t) => (
                         <View key={t} style={styles.badge}>
                           <Text style={styles.badgeText}>
-                            {t.charAt(0).toUpperCase() + t.slice(1).toLowerCase()}
+                            {orderTypeLabel(t, t)}
                           </Text>
                         </View>
                       ))
@@ -128,10 +130,10 @@ export default function ProfileScreen() {
                   <MaterialIcons name="business" size={20} color={colors.textSecondary} />
                 </View>
                 <View style={styles.detailContent}>
-                  <Text style={styles.detailLabel}>Tenant ID</Text>
+                  <Text style={styles.detailLabel}>Company</Text>
                   <View style={styles.badgeContainer}>
                     <View style={styles.badge}>
-                      <Text style={styles.badgeText}>{driver.tenantId}</Text>
+                      <Text style={styles.badgeText}>{tenant?.name || '—'}</Text>
                     </View>
                   </View>
                 </View>

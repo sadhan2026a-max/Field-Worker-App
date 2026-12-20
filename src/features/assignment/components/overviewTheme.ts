@@ -52,6 +52,15 @@ export interface OverviewThemePalette {
 }
 
 export function getOverviewTheme(themeName?: string, isDark?: boolean, isAvailable: boolean = true): OverviewThemePalette {
+  const palette = buildOverviewTheme(themeName, isDark, isAvailable);
+  // Offline uses the dark slate header in every theme, so the names must be light there too
+  // (light themes' dark name text was unreadable on it).
+  return isAvailable
+    ? palette
+    : { ...palette, headerDriverName: '#FFFFFF', headerCompanyName: 'rgba(255, 255, 255, 0.72)' };
+}
+
+function buildOverviewTheme(themeName?: string, isDark?: boolean, isAvailable: boolean = true): OverviewThemePalette {
   // If driver is offline, header switches to slate-dark mode across all themes
   const offlineHeaderGradient: [string, string, ...string[]] = ['#0F172A', '#1E293B', '#334155'];
 

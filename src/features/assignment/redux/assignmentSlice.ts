@@ -255,7 +255,12 @@ export const syncHistoryFromNotificationsThunk = createAsyncThunk<void, { onlyTo
         }
 
         let detected: string | null = null;
-        if (msg.includes('inspect')) detected = 'inspection';
+        if (msg.includes('exchange order') || msg.includes('exchange job')) detected = 'exchange';
+        else if (msg.includes('payment collection')) detected = 'payment_collection';
+        else if (msg.includes('document collection')) detected = 'document_collection';
+        else if (msg.includes('site survey')) detected = 'site_survey';
+        else if (msg.includes('sample collection')) detected = 'sample_collection';
+        else if (msg.includes('inspect')) detected = 'inspection';
         else if (msg.includes('install')) detected = 'installation';
         else if (msg.includes('pickup')) detected = 'pickup';
         else if (msg.includes('return')) detected = 'return';
@@ -301,7 +306,8 @@ export const syncHistoryFromNotificationsThunk = createAsyncThunk<void, { onlyTo
         if (result.status === 'fulfilled' && result.value) {
           let a = result.value;
           const notifType = orderTypeByNotification.get(a.id) || (a.code ? orderTypeByNotification.get(a.code) : undefined);
-          if (notifType && (!a.type || a.type === 'delivery' || a.type === 'other')) {
+          // The server's order type is the truth; the notification text only fills in a missing one.
+          if (notifType && !a.type) {
             a = { ...a, type: notifType };
           }
           fetchedAssignments.push(a);
@@ -342,6 +348,19 @@ export const autoSyncTodayOrdersThunk = createAsyncThunk<void, string>(
   async (driverId, { dispatch }) => {
     logger.info('assignment', 'Auto-syncing today\'s orders for driver', { driverId });
     dispatch(syncHistoryFromNotificationsThunk({ onlyToday: true }));
+
+    // Refresh today's finished orders from the server. The phone's cached copies may lack data
+    // recorded elsewhere or before an update (e.g. the payment), which left cash in hand at ₹0.
+    // Runs in the background so it doesn't delay login or start-up.
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    void assignmentService.getOrderHistory({ from: todayStart.toISOString() })
+      .then(async (todaysHistory) => {
+        if (!todaysHistory.length) return;
+        await assignmentService.saveLifetimeHistory(driverId, todaysHistory);
+        dispatch(fetchAssignments());
+      })
+      .catch((error) => logger.warn('assignment', "Could not refresh today's order history", error));
   }
 );
 

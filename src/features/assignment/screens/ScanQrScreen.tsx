@@ -14,7 +14,7 @@ import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { spacing, typography, palette, FontFamily, FontSize, colors, useTheme } from '@/core/theme';
 
 import { useAssignments } from '@/hooks/useAssignments';
-import { previewOrderByQrToken, acceptOrderByQrToken } from '@/features/assignment/api/assignmentService';
+import { previewOrderByQrToken, acceptOrderByQrToken, normalizeOrderType } from '@/features/assignment/api/assignmentService';
 import { QrOrderSummaryDto, Assignment } from '@/features/assignment/types/Assignment';
 import { useAppDispatch } from '@/store/hooks';
 import { addAssignment } from '@/features/assignment/redux/assignmentSlice';
@@ -94,7 +94,7 @@ export function ScanQrScreen() {
       const newAssignment = {
         id: result.orderId,
         code: result.orderNumber,
-        type: preview?.orderType?.toLowerCase() === 'pickup' ? 'pickup' : 'delivery',
+        type: normalizeOrderType(preview?.orderType) ?? 'delivery',
         status: 'accepted',
         customer: {
           name: 'Customer',

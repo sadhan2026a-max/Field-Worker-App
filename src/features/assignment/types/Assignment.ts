@@ -8,6 +8,11 @@ export type AssignmentType =
   | 'installation'
   | 'sales_visit'
   | 'service_visit'
+  | 'exchange'
+  | 'payment_collection'
+  | 'document_collection'
+  | 'site_survey'
+  | 'sample_collection'
   | 'other';
 
 export type PaymentMode = 'cash' | 'upi' | 'card';
@@ -277,6 +282,17 @@ export interface OrderDto {
   requiresDeliveryOtp: boolean;
   deliveryOtpVerifiedAt: string | null;
   proofOfDelivery?: ProofOfDeliveryDto | null;
+  /** The recorded payment, if any (mode and status are enum names, e.g. "Cash", "Collected"). */
+  payment?: OrderPaymentDto | null;
+}
+
+export interface OrderPaymentDto {
+  mode: string;
+  expectedAmount: number;
+  collectedAmount: number | null;
+  status: string;
+  referenceNo: string | null;
+  collectedAt: string | null;
 }
 
 // ─── QR self-assign (GET /api/v1/qr/{token}, POST /api/v1/qr/{token}/accept) ──

@@ -86,8 +86,16 @@ export function ChecklistScreen() {
       }));
       setTemplates(data);
 
+      // Answers the driver gave before leaving this screen (kept on the order as a draft) win over
+      // the server's still-empty items, so going back doesn't wipe the form.
+      const draftById = new Map((assignment.checklist ?? []).map((d) => [d.id, d]));
       const initialItems: Record<string, ChecklistItem> = {};
-      orderItems.forEach((item) => {
+      orderItems.forEach((serverItem) => {
+        const draft = draftById.get(serverItem.id);
+        const serverAnswered = serverItem.isChecked || (serverItem.value !== undefined && serverItem.value !== null && serverItem.value !== '');
+        const item = !serverAnswered && draft
+          ? { ...serverItem, isChecked: draft.isChecked, value: draft.value, notes: draft.notes ?? serverItem.notes, checkedAt: draft.checkedAt }
+          : serverItem;
         initialItems[item.id] = {
           ...item,
           isChecked: item.isChecked || false,

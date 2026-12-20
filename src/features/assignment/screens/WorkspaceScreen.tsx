@@ -327,11 +327,12 @@ export function WorkspaceScreen() {
   };
 
   const completedCount =
-    allAssignments?.filter((a) => a.status === 'completed' && isToday(a.createdAt)).length ?? 0;
+    // Counted by when the job was finished, not when the order was created.
+    allAssignments?.filter((a) => a.status === 'completed' && isToday(a.completedAt ?? a.createdAt)).length ?? 0;
 
   const codCollection =
     allAssignments?.reduce((total, a) => {
-      if (a.status === 'completed' && a.paymentMode === 'cash' && isToday(a.createdAt)) {
+      if (a.status === 'completed' && a.paymentMode === 'cash' && isToday(a.completedAt ?? a.createdAt)) {
         return total + (a.receivedAmount ?? a.codAmount ?? 0);
       }
       return total;

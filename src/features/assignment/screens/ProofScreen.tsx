@@ -8,6 +8,7 @@ import { router } from 'expo-router';
 import { useRef, useState, useEffect } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View, KeyboardAvoidingView, Platform, Alert } from 'react-native';
 import Toast from 'react-native-toast-message';
+import { orderTypeLabel, PAYMENT_TYPES } from '@/features/assignment/constants/orderTypeLabels';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
@@ -21,7 +22,7 @@ import { useAssignment, useSaveDeliveryProof, useCompleteAssignment } from '@/ho
 import { useAppSelector, useAppDispatch } from '@/store/hooks';
 import { selectCompletionRequirements } from '@/features/assignment/redux/assignmentSlice';
 import { toApiError } from '@/shared/utils/apiError';
-import { newIdempotencyKey } from '@/shared/utils/idempotency';
+import { keyForPayload, KeptKey } from '@/shared/utils/idempotency';
 import { describeMissingRequirement } from '@/features/assignment/constants/missingRequirements';
 
 // Proof photos: at most this many, each scaled so its longest side is at most PHOTO_MAX_SIDE px.
@@ -38,7 +39,8 @@ export function ProofScreen() {
   const completeAssignment = useCompleteAssignment();
   const signaturePadRef = useRef<SignaturePadHandle>(null);
   // One key per proof submit, reused on retry so a lost response can't save the proof twice.
-  const proofKeyRef = useRef<string | null>(null);
+  // Reused only for the exact same photos, signature and notes.
+  const proofKeyRef = useRef<KeptKey>(null);
   
   const completionRequirements = useAppSelector(selectCompletionRequirements);
 
@@ -46,6 +48,7 @@ export function ProofScreen() {
   const [hasSignature, setHasSignature] = useState(!!assignment?.signatureUri);
   const [signatureData, setSignatureData] = useState(assignment?.signatureUri || '');
   const [notes, setNotes] = useState(assignment?.deliveryNotes || '');
+
 
   const dispatch = useAppDispatch();
   useEffect(() => {
@@ -117,7 +120,7 @@ export function ProofScreen() {
 
   const reqs = assignment ? completionRequirements?.[assignment.type.toLowerCase()] : null;
   const requiresPhoto = reqs ? reqs.requiresPhoto : true; // Fallback to true if unknown
-  const requiresSignature = reqs ? reqs.requiresSignature : assignment?.type !== 'inspection'; // Fallback
+  const requiresSignature = reqs ? reqs.requiresSignature : !['inspection', 'site_survey'].includes(assignment?.type ?? ''); // Fallback until the server rules load
 
   const onSaveAndContinue = async () => {
     if (requiresPhoto && photoUris.length === 0) {
@@ -126,32 +129,38 @@ export function ProofScreen() {
     }
 
     if (requiresSignature && (!hasSignature || !signatureData || signatureData.trim().length < 30)) {
-      Toast.show({ type: 'error', text1: 'Customer signature required', text2: 'Please provide a clearer signature.' });
+      Toast.show({
+        type: 'error',
+        text1: 'Customer signature required',
+        text2: hasSignature ? 'The signature is too short. Please sign again.' : 'Ask the customer to sign in the box.',
+      });
       return;
     }
 
     if (saveProof.isPending) return;
 
     try {
-      if (!proofKeyRef.current) proofKeyRef.current = newIdempotencyKey();
+      const signatureToSend = requiresSignature ? signatureData : undefined;
+      proofKeyRef.current = keyForPayload(proofKeyRef.current, JSON.stringify([assignment.id, photoUris, signatureToSend ?? '', notes]));
       await saveProof.mutateAsync({
         id: assignment.id,
         proofPhotoUris: photoUris,
-        signatureUri: requiresSignature ? signatureData : undefined,
+        signatureUri: signatureToSend,
         deliveryNotes: notes,
-        idempotencyKey: proofKeyRef.current,
+        idempotencyKey: proofKeyRef.current.key,
       });
       proofKeyRef.current = null;
 
       if (assignment.type === 'inspection') {
         safeRouter.push({ pathname: '/assignment/[id]/remarks', params: { id: assignment.id } });
-      } else if (reqs && !reqs.requiresPayment) {
-        // If the dynamic requirements say no payment needed, skip straight to summary
-        safeRouter.push({ pathname: '/assignment/[id]/summary', params: { id: assignment.id } });
-      } else if (assignment.codAmount === 0 || assignment.type !== 'delivery') {
-        safeRouter.push({ pathname: '/assignment/[id]/summary', params: { id: assignment.id } });
       } else {
-        safeRouter.push({ pathname: '/assignment/[id]/payment', params: { id: assignment.id } });
+        // Payment is taken only for a COD order whose type asks for it (server rules; defaults until they load).
+        const needsPayment = reqs ? reqs.requiresPayment : PAYMENT_TYPES.includes(assignment.type);
+        if (needsPayment && (assignment.codAmount ?? 0) > 0) {
+          safeRouter.push({ pathname: '/assignment/[id]/payment', params: { id: assignment.id } });
+        } else {
+          safeRouter.push({ pathname: '/assignment/[id]/summary', params: { id: assignment.id } });
+        }
       }
     } catch (error: any) {
       const err = toApiError(error, 'An error occurred while saving.');
@@ -171,7 +180,7 @@ export function ProofScreen() {
     }
   };
 
-  const typeLabel = assignment.type.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+  const typeLabel = orderTypeLabel(assignment.type);
 
   return (
     <View style={styles.container}>
@@ -179,7 +188,8 @@ export function ProofScreen() {
       <Stack.Screen options={{ headerShown: true, title: `${assignment.code} · ${assignment.customer.name}` }} />
       <KeyboardAvoidingView 
         style={{ flex: 1 }} 
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        // Android pans the window for the keyboard (app.json); 'height' here left a gap under the footer after the keyboard closed.
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
       >
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">

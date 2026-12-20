@@ -332,6 +332,11 @@ export function AssignmentDetailScreen() {
           break;
         case 'installation':
         case 'inspection':
+        case 'exchange':
+        case 'payment_collection':
+        case 'document_collection':
+        case 'site_survey':
+        case 'sample_collection':
           safeRouter.push({ pathname: '/assignment/[id]/checklist', params: { id: assignment.id } });
           break;
         case 'service_visit':

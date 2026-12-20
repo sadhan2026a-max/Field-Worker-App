@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TextInput } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { View, Text, StyleSheet, TextInput, Pressable } from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
+import { router, useLocalSearchParams } from 'expo-router';
 import { safeRouter } from '@/shared/utils/navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/Button';
@@ -11,6 +12,9 @@ import { spacing, typography, colors, useTheme } from '@/core/theme';
 
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { addOrderNote } from '@/features/assignment/api/assignmentService';
+
+// Last remarks sent per order, so going back and pressing Complete again adds no second note.
+const lastSentRemarks = new Map<string, string>();
 import Toast from 'react-native-toast-message';
 import { toApiError } from '@/shared/utils/apiError';
 
@@ -25,10 +29,11 @@ export function InspectionRemarksScreen() {
   const handleComplete = async () => {
     if (isSaving) return;
     const text = remarks.trim();
-    if (text) {
+    if (text && lastSentRemarks.get(id as string) !== text) {
       setIsSaving(true);
       try {
         await addOrderNote(id as string, `Inspection remarks: ${text}`);
+        lastSentRemarks.set(id as string, text);
       } catch (error) {
         Toast.show({ type: 'error', text1: 'Remarks not saved', text2: toApiError(error).message });
         return;
@@ -43,7 +48,12 @@ export function InspectionRemarksScreen() {
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
       <AppStatusBar />
       <View style={styles.content}>
-        <Text style={styles.title}>Inspection Remarks</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.xs }}>
+          <Pressable onPress={() => router.back()} style={{ marginRight: spacing.sm, marginLeft: -8, padding: spacing.xs }} accessibilityLabel="Back">
+            <MaterialIcons name="arrow-back" size={28} color={colors.textPrimary} />
+          </Pressable>
+          <Text style={[styles.title, { marginBottom: 0 }]}>Inspection Remarks</Text>
+        </View>
         <Text style={styles.subtitle}>Enter any final remarks before completing</Text>
 
         <TextInput

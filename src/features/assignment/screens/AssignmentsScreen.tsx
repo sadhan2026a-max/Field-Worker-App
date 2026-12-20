@@ -33,6 +33,16 @@ function getCardIcon(type: string, colors: any) {
       return { icon: 'handshake' as const, bg: colors.info };
     case 'service_visit':
       return { icon: 'engineering' as const, bg: colors.primary };
+    case 'exchange':
+      return { icon: 'swap-horiz' as const, bg: colors.warning };
+    case 'payment_collection':
+      return { icon: 'payments' as const, bg: colors.info };
+    case 'document_collection':
+      return { icon: 'description' as const, bg: colors.accent };
+    case 'site_survey':
+      return { icon: 'map' as const, bg: colors.primary };
+    case 'sample_collection':
+      return { icon: 'science' as const, bg: colors.danger };
     default:
       return { icon: 'list-alt' as const, bg: colors.textSecondary };
   }
@@ -201,25 +211,27 @@ export function AssignmentsScreen() {
       </View>
 
       {/* Tabs list */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, maxHeight: 45, minHeight: 45 }} contentContainerStyle={styles.tabBar}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: spacing.md }} contentContainerStyle={styles.tabBar}>
 
 
         <Pressable
           style={[styles.tab, activeTab === 'pending' && styles.activeTab]}
           onPress={() => setActiveTab('pending')}
         >
-          <Text style={[styles.tabLabel, activeTab === 'pending' && styles.activeTabLabel]}>
-            Pending <Text style={styles.tabCount}>{pendingAssignments.length}</Text>
-          </Text>
+          <View style={styles.tabLabelRow}>
+            <Text style={[styles.tabLabel, activeTab === 'pending' && styles.activeTabLabel]}>Pending</Text>
+            <Text style={[[styles.tabLabel, activeTab === 'pending' && styles.activeTabLabel], styles.tabCount]}>{pendingAssignments.length}</Text>
+          </View>
         </Pressable>
 
         <Pressable
           style={[styles.tab, activeTab === 'completed' && styles.activeTab]}
           onPress={() => setActiveTab('completed')}
         >
-          <Text style={[styles.tabLabel, activeTab === 'completed' && styles.activeTabLabel]}>
-            Completed <Text style={styles.tabCount}>{displayCompletedCount}</Text>
-          </Text>
+          <View style={styles.tabLabelRow}>
+            <Text style={[styles.tabLabel, activeTab === 'completed' && styles.activeTabLabel]}>Completed</Text>
+            <Text style={[[styles.tabLabel, activeTab === 'completed' && styles.activeTabLabel], styles.tabCount]}>{displayCompletedCount}</Text>
+          </View>
         </Pressable>
 
         <Pressable
@@ -235,12 +247,16 @@ export function AssignmentsScreen() {
           ]}
           onPress={() => setActiveTab('cancelled')}
         >
-          <Text style={[
+          <View style={styles.tabLabelRow}>
+            <Text style={[
             styles.tabLabel,
             activeTab === 'cancelled' && [styles.activeTabLabel, { color: isDark ? '#FCA5A5' : '#DC2626' }]
-          ]}>
-            Cancelled <Text style={styles.tabCount}>{displayCancelledCount}</Text>
-          </Text>
+          ]}>Cancelled</Text>
+            <Text style={[[
+            styles.tabLabel,
+            activeTab === 'cancelled' && [styles.activeTabLabel, { color: isDark ? '#FCA5A5' : '#DC2626' }]
+          ], styles.tabCount]}>{displayCancelledCount}</Text>
+          </View>
         </Pressable>
       </ScrollView>
 
@@ -370,7 +386,8 @@ export function AssignmentsScreen() {
                           );
                         })()}
 
-                        {item.code !== 'N/A' && (
+                        {/* Only cash orders: "COD: ₹0" on every prepaid or visit job is noise. */}
+                        {item.code !== 'N/A' && (item.codAmount ?? 0) > 0 && (
                           <View style={styles.codContainer}>
                             <Text style={styles.codLabel}>
                               COD: ₹{(item.codAmount ?? 0).toLocaleString()}
@@ -462,13 +479,23 @@ const useStyles = (colors: any, isDark: boolean) => StyleSheet.create({
     ...typography.bodyMedium,
     color: isDark ? '#94A3B8' : colors.textSecondary,
     fontSize: FontSize.regular,
+    // Explicit line height: the smaller nested count text otherwise cut off the label's bottom on Android.
+    lineHeight: Math.round(FontSize.regular * 1.45),
+    includeFontPadding: false,
   },
   activeTabLabel: {
     color: isDark ? '#4ADE80' : colors.primary,
     fontFamily: FontFamily.bold,
   },
+  // Label and count side by side (not nested: nested text of two sizes was cut off on Android).
+  tabLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 4,
+  },
   tabCount: {
     fontSize: FontSize.extraSmall,
+    lineHeight: Math.round(FontSize.regular * 1.45),
     opacity: 0.7,
   },
   dateHeaderContainer: {

@@ -13,6 +13,7 @@ import {
 import { MaterialIcons, FontAwesome } from '@expo/vector-icons';
 import { Assignment } from '@/features/assignment/types/Assignment';
 import Toast from 'react-native-toast-message';
+import { addressLabel, codLabel, orderTypeLabel, personLabel } from '@/features/assignment/constants/orderTypeLabels';
 import { useTheme } from '@/core/theme';
 import { useCurrentLocation } from '@/shared/utils/location';
 import { DistanceDisplay } from '@/features/assignment/components/DistanceDisplay';
@@ -82,12 +83,10 @@ export function BookingCard({ assignment }: BookingCardProps) {
     (assignment.codAmount ?? 0) > 0 ||
     String(assignment.paymentMode || (assignment as any).paymentMethod || '').toLowerCase().includes('cash') ||
     String(assignment.paymentMode || (assignment as any).paymentMethod || '').toLowerCase().includes('cod');
-  const paymentTypeLabel = isCod ? 'Cash on Delivery (COD)' : 'Prepaid';
+  const paymentTypeLabel = isCod ? codLabel(assignment.type) : 'Prepaid';
 
   // 7. Warehouse / Hub & Order Type
-  const orderTypeFormatted = assignment.type
-    ? assignment.type.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
-    : 'Task';
+  const orderTypeFormatted = orderTypeLabel(assignment.type, 'Task');
   const assignedHub = assignment.pickupWarehouseName || (assignment as any).assignedLab || 'Main Hub';
   const reference = assignment.externalReferenceId || (assignment as any).reference || 'NA';
 
@@ -158,7 +157,7 @@ export function BookingCard({ assignment }: BookingCardProps) {
 
         {/* ─── 3. ADDRESS SECTION ─── */}
         <View style={styles.sectionContainer}>
-          <Text style={[styles.sectionTitleThemed, { marginBottom: 6 }]}>Delivery Address</Text>
+          <Text style={[styles.sectionTitleThemed, { marginBottom: 6 }]}>{addressLabel(assignment.type)}</Text>
 
           <Text style={styles.subLabel}>Address Details</Text>
           <Text style={styles.boldValueText}>{addressText}</Text>
@@ -189,7 +188,7 @@ export function BookingCard({ assignment }: BookingCardProps) {
         <View style={styles.orderAmountRow}>
           <View>
             <Text style={styles.orderAmountLabel}>Order Amount</Text>
-            {isCod && <Text style={styles.codBadge}>COD: Collect Cash</Text>}
+            {isCod && <Text style={styles.codBadge}>Collect payment</Text>}
           </View>
           <Text style={styles.orderAmountValue}>₹ {totalAmount.toLocaleString()}</Text>
         </View>
@@ -228,7 +227,7 @@ export function BookingCard({ assignment }: BookingCardProps) {
 
         {/* ─── 7. CUSTOMER DETAILS & CALL / WHATSAPP ACTIONS ─── */}
         <View style={styles.customerSectionContainer}>
-          <Text style={styles.sectionTitleThemed}>Customer Details</Text>
+          <Text style={styles.sectionTitleThemed}>{personLabel(assignment.type)} Details</Text>
 
           <View style={styles.customerRow}>
             {/* Avatar Circle */}
@@ -247,7 +246,7 @@ export function BookingCard({ assignment }: BookingCardProps) {
               )}
               {itemsSummary && itemsSummary !== 'N/A' && (
                 <Text style={styles.itemsSummaryText} numberOfLines={1}>
-                  <Text style={styles.itemsPrefix}>Items: </Text>
+                  <Text style={styles.itemsPrefix}>{assignment.items && assignment.items.length > 0 ? 'Items: ' : 'Checklist: '}</Text>
                   {itemsSummary}
                 </Text>
               )}

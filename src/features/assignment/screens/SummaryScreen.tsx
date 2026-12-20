@@ -15,6 +15,7 @@ import { toApiError } from '@/shared/utils/apiError';
 import { newIdempotencyKey } from '@/shared/utils/idempotency';
 import { describeMissingRequirement } from '@/features/assignment/constants/missingRequirements';
 import React, { useRef, useState } from 'react';
+import { orderTypeLabel, proofTitle } from '@/features/assignment/constants/orderTypeLabels';
 import { TextInput } from 'react-native';
 
 function getAssignmentTypeIcon(type: string): keyof typeof MaterialIcons.glyphMap {
@@ -33,6 +34,16 @@ function getAssignmentTypeIcon(type: string): keyof typeof MaterialIcons.glyphMa
       return 'handshake';
     case 'service_visit':
       return 'engineering';
+    case 'exchange':
+      return 'swap-horiz';
+    case 'payment_collection':
+      return 'payments';
+    case 'document_collection':
+      return 'description';
+    case 'site_survey':
+      return 'map';
+    case 'sample_collection':
+      return 'science';
     default:
       return 'local-shipping';
   }
@@ -139,7 +150,7 @@ export function SummaryScreen() {
             </View>
             <View style={styles.recapTextContainer}>
               <Text style={styles.recapLabel}>Assignment Type</Text>
-              <Text style={styles.recapValue}>{assignment.type.toUpperCase()}</Text>
+              <Text style={styles.recapValue}>{orderTypeLabel(assignment.type)}</Text>
             </View>
           </View>
 
@@ -205,7 +216,7 @@ export function SummaryScreen() {
                   <MaterialIcons name="camera-alt" size={24} color={colors.primary} />
                 </View>
                 <View style={styles.recapTextContainer}>
-                  <Text style={styles.recapLabel}>Proof of Delivery</Text>
+                  <Text style={styles.recapLabel}>{proofTitle(assignment.type)}</Text>
                   <Text style={[styles.recapValue, !proofOnServer && { color: colors.danger }]}>
                     {proofOnServer ? 'Saved' : 'Not saved yet'}
                   </Text>

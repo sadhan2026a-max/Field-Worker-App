@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MaterialIcons } from '@expo/vector-icons';
 import { StyleSheet, Text, View, Platform, Pressable, Linking, ActivityIndicator, Modal } from 'react-native';
 import { router } from 'expo-router';
@@ -10,6 +10,8 @@ import { DistanceDisplay } from '@/features/assignment/components';
 import { useCurrentLocation } from '@/shared/utils/location';
 import { useAcceptOffer, useDeclineOffer } from '@/features/assignment/hooks/useAssignments';
 import { useSecondsUntil, formatCountdown } from '@/features/assignment/hooks/useSecondsUntil';
+import { fetchAssignments } from '@/features/assignment/redux/assignmentSlice';
+import { useAppDispatch } from '@/store/hooks';
 import { externalMapsUrl } from '@/shared/services/maps';
 import { getOverviewTheme, OverviewThemePalette } from './overviewTheme';
 
@@ -29,6 +31,16 @@ function getTypeDetails(type?: string, isDark: boolean = false): { icon: keyof t
       case 'service_visit':
       case 'service':
         return { icon: 'engineering', label: 'Service', bg: 'rgba(99, 102, 241, 0.16)', color: '#818CF8' };
+      case 'exchange':
+        return { icon: 'swap-horiz', label: 'Exchange', bg: 'rgba(245, 158, 11, 0.16)', color: '#FBBF24' };
+      case 'payment_collection':
+        return { icon: 'payments', label: 'Payment', bg: 'rgba(16, 185, 129, 0.16)', color: '#34D399' };
+      case 'document_collection':
+        return { icon: 'description', label: 'Documents', bg: 'rgba(59, 130, 246, 0.16)', color: '#60A5FA' };
+      case 'site_survey':
+        return { icon: 'map', label: 'Site Survey', bg: 'rgba(168, 85, 247, 0.16)', color: '#C084FC' };
+      case 'sample_collection':
+        return { icon: 'science', label: 'Sample', bg: 'rgba(239, 68, 68, 0.16)', color: '#F87171' };
       default:
         return { icon: 'shopping-bag', label: 'Task', bg: 'rgba(148, 163, 184, 0.14)', color: '#CBD5E1' };
     }
@@ -48,6 +60,16 @@ function getTypeDetails(type?: string, isDark: boolean = false): { icon: keyof t
     case 'service_visit':
     case 'service':
       return { icon: 'engineering', label: 'Service', bg: '#E0E7FF', color: '#4338CA' };
+    case 'exchange':
+      return { icon: 'swap-horiz', label: 'Exchange', bg: '#FEF3C7', color: '#B45309' };
+    case 'payment_collection':
+      return { icon: 'payments', label: 'Payment', bg: '#DCFCE7', color: '#15803D' };
+    case 'document_collection':
+      return { icon: 'description', label: 'Documents', bg: '#EFF6FF', color: '#1D4ED8' };
+    case 'site_survey':
+      return { icon: 'map', label: 'Site Survey', bg: '#F3E8FF', color: '#7E22CE' };
+    case 'sample_collection':
+      return { icon: 'science', label: 'Sample', bg: '#FEE2E2', color: '#B91C1C' };
     default:
       return { icon: 'shopping-bag', label: 'Task', bg: '#F1F5F9', color: '#334155' };
   }
@@ -66,6 +88,7 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
   const typeDetails = getTypeDetails(assignment.type, isDark);
 
   const acceptOffer = useAcceptOffer();
+  const dispatch = useAppDispatch();
   const declineOffer = useDeclineOffer();
   const [actionType, setActionType] = useState<'accept' | 'decline' | null>(null);
   const [showDeclineModal, setShowDeclineModal] = useState(false);
@@ -74,9 +97,18 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
   const isBusy = acceptOffer.isPending || declineOffer.isPending || actionType !== null;
   const secondsLeft = useSecondsUntil(assignment.status === 'pending' ? assignment.offerExpiresAt : undefined);
   const isExpired = secondsLeft !== null && secondsLeft <= 0;
+  // The phone clock can differ from the server's, so Accept stays enabled at 0 and the server
+  // decides (409 if really gone). A few seconds after 0, refresh so a gone offer leaves the screen.
+  useEffect(() => {
+    if (!isExpired) return;
+    // 5 s after 0, then every 15 s while the server still lists it (clock difference).
+    const first = setTimeout(() => { void dispatch(fetchAssignments()); }, 5000);
+    const repeat = setInterval(() => { void dispatch(fetchAssignments()); }, 15000);
+    return () => { clearTimeout(first); clearInterval(repeat); };
+  }, [isExpired, dispatch]);
 
   const onAccept = async () => {
-    if (actionInFlightRef.current || isExpired) return;
+    if (actionInFlightRef.current) return;
     actionInFlightRef.current = true;
     setActionType('accept');
     try {
@@ -302,14 +334,14 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
           <View>
           {secondsLeft !== null && (
             <Text style={{ textAlign: 'center', marginBottom: 8, color: isExpired ? '#DC2626' : colors.textSecondary }}>
-              {isExpired ? 'This offer has expired' : `Offer expires in ${formatCountdown(secondsLeft)}`}
+              {isExpired ? 'Offer time is up' : `Offer expires in ${formatCountdown(secondsLeft)}`}
             </Text>
           )}
           <View style={styles.dualActionRow}>
             <Pressable
               onPress={onDecline}
               disabled={isBusy}
-              style={({ pressed }) => [styles.declineBtn, pressed && { opacity: 0.85 }]}
+              style={({ pressed }) => [styles.declineBtn, pressed && { opacity: 0.85 }, isBusy && { opacity: 0.6 }]}
             >
               {actionType === 'decline' && declineOffer.isPending ? (
                 <ActivityIndicator color="#DC2626" size="small" style={{ transform: [{ scale: 0.7 }] }} />
@@ -320,8 +352,8 @@ export function NextDeliveryCard({ assignment, onStart }: NextDeliveryCardProps)
 
             <Pressable
               onPress={onAccept}
-              disabled={isBusy || isExpired}
-              style={[styles.acceptBtnWrapper, (isBusy || isExpired) && { opacity: 0.6 }]}
+              disabled={isBusy}
+              style={[styles.acceptBtnWrapper, isBusy && { opacity: 0.6 }]}
             >
               <LinearGradient
                 colors={isDark ? ['#10B981', '#059669'] : [palette.headerPrimary, palette.headerPrimary]}

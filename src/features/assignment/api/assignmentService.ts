@@ -32,7 +32,34 @@ export async function getLifetimeHistory(driverId: string): Promise<Assignment[]
   }
 }
 
-export async function saveLifetimeHistory(driverId: string, assignments: Assignment[]) {
+// History writes run one at a time (each one reads, merges and rewrites the whole list, so two at
+// once would drop each other's orders). A logout bumps the epoch: writes queued before it are dropped.
+let historyQueue: Promise<unknown> = Promise.resolve();
+let historyEpoch = 0;
+function queueHistoryWrite(write: () => Promise<void>): Promise<void> {
+  const epoch = historyEpoch;
+  const run = historyQueue.then(() => (epoch === historyEpoch ? write() : undefined));
+  historyQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** On logout: drop pending history writes and delete every driver's cached history on this phone. */
+export async function clearAllLifetimeHistory() {
+  historyEpoch += 1;
+  try {
+    const keys = await AsyncStorage.getAllKeys();
+    const historyKeys = keys.filter((k) => k.startsWith('lifetime_history_'));
+    if (historyKeys.length > 0) await AsyncStorage.multiRemove(historyKeys);
+  } catch (e) {
+    logger.warn('assignment', 'Failed to clear lifetime history', e);
+  }
+}
+
+export function saveLifetimeHistory(driverId: string, assignments: Assignment[]) {
+  return queueHistoryWrite(() => saveLifetimeHistoryNow(driverId, assignments));
+}
+
+async function saveLifetimeHistoryNow(driverId: string, assignments: Assignment[]) {
   try {
     // Only save terminal states to lifetime history
     const toSave = assignments.filter(a => a.status === 'completed' || a.status === 'cancelled');
@@ -57,7 +84,11 @@ export async function saveLifetimeHistory(driverId: string, assignments: Assignm
  * Use this when a complete, authoritative history has been loaded from the API
  * so stale/incorrect cached entries are dropped rather than merged in.
  */
-export async function replaceLifetimeHistory(driverId: string, assignments: Assignment[]) {
+export function replaceLifetimeHistory(driverId: string, assignments: Assignment[]) {
+  return queueHistoryWrite(() => replaceLifetimeHistoryNow(driverId, assignments));
+}
+
+async function replaceLifetimeHistoryNow(driverId: string, assignments: Assignment[]) {
   try {
     const terminal = assignments.filter(a => a.status === 'completed' || a.status === 'cancelled');
     await AsyncStorage.setItem(getLocalHistoryKey(driverId), JSON.stringify(terminal));
@@ -74,12 +105,28 @@ const ORDER_TYPE_MAP: Record<string, AssignmentType> = {
   Inspection: 'inspection',
   SalesVisit: 'sales_visit',
   ServiceVisit: 'service_visit',
+  Exchange: 'exchange',
+  PaymentCollection: 'payment_collection',
+  DocumentCollection: 'document_collection',
+  SiteSurvey: 'site_survey',
+  SampleCollection: 'sample_collection',
   Other: 'other',
 };
 
 export function normalizeOrderType(rawType?: any): AssignmentType | null {
   if (!rawType || typeof rawType !== 'string') return null;
   const s = rawType.toLowerCase().trim();
+  // An exact type name first, in any spelling ("PaymentCollection", "payment_collection", "Payment Collection").
+  const compact = s.replace(/[^a-z]/g, '');
+  const exact = Object.entries(ORDER_TYPE_MAP).find(([name]) => name.toLowerCase() === compact);
+  if (exact) return exact[1];
+  // Then free text (offer titles, notes). The newer types match only their full names, so a delivery
+  // whose note says "collect payment" or "exchange not allowed" stays a delivery.
+  if (s.includes('payment collection')) return 'payment_collection';
+  if (s.includes('document collection')) return 'document_collection';
+  if (s.includes('sample collection')) return 'sample_collection';
+  if (s.includes('site survey')) return 'site_survey';
+  if (s.includes('exchange order') || s.includes('exchange job')) return 'exchange';
   if (s.includes('inspect')) return 'inspection';
   if (s.includes('install')) return 'installation';
   if (s.includes('pickup')) return 'pickup';
@@ -234,6 +281,13 @@ function mapOrderDtoToAssignment(order: OrderDto, offerId?: string): Assignment 
     requiresDeliveryOtp: order.requiresDeliveryOtp,
     deliveryOtpVerifiedAt: order.deliveryOtpVerifiedAt,
     proofOfDelivery: order.proofOfDelivery ?? null,
+    // From the server's payment record, so cash in hand is right after a fresh login too.
+    ...(order.payment && order.payment.collectedAmount != null
+      ? {
+          paymentMode: order.payment.mode.toLowerCase() as PaymentMode,
+          receivedAmount: Number(order.payment.collectedAmount),
+        }
+      : {}),
     pickupWarehouseName: order.pickupWarehouseName,
     externalReferenceId: order.externalReferenceId,
   };

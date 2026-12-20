@@ -10,6 +10,11 @@ import { spacing, typography, radius, colors, useTheme } from '@/core/theme';
 
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
 import { recordPickupQuantities } from '@/features/assignment/api/assignmentService';
+
+// Last quantities sent per order, so going back and pressing Continue again adds no second note.
+const lastSentQuantities = new Map<string, string>();
+// Quantities the driver entered per order, so leaving and coming back keeps them.
+const enteredQuantities = new Map<string, Record<string, number>>();
 import { toApiError } from '@/shared/utils/apiError';
 import { MaterialIcons } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
@@ -26,13 +31,22 @@ export function PickupItemsScreen() {
 
   useEffect(() => {
     if (assignment?.items) {
+      const saved = enteredQuantities.get(id as string) ?? {};
       const initialQuantities: Record<string, number> = {};
       assignment.items.forEach(item => {
-        initialQuantities[item.id] = item.quantity;
+        initialQuantities[item.id] = saved[item.id] ?? item.quantity;
       });
       setQuantities(initialQuantities);
     }
-  }, [assignment?.items]);
+  }, [assignment?.items, id]);
+
+  useEffect(() => {
+    if (Object.keys(quantities).length) enteredQuantities.set(id as string, quantities);
+  }, [quantities, id]);
+
+  const stepQuantity = (itemId: string, delta: number) => {
+    setQuantities(prev => ({ ...prev, [itemId]: Math.max(0, (prev[itemId] ?? 0) + delta) }));
+  };
 
   const handleQuantityChange = (itemId: string, text: string) => {
     const val = parseInt(text, 10);
@@ -53,7 +67,11 @@ export function PickupItemsScreen() {
         ordered: item.quantity,
         pickedUp: quantities[item.id] ?? item.quantity,
       }));
-      await recordPickupQuantities(id as string, lines);
+      const signature = JSON.stringify(lines);
+      if (lastSentQuantities.get(id as string) !== signature) {
+        await recordPickupQuantities(id as string, lines);
+        lastSentQuantities.set(id as string, signature);
+      }
       router.replace(`/assignment/${id}/proof`);
     } catch (e: any) {
       Toast.show({ type: 'error', text1: 'Quantities not saved', text2: toApiError(e).message });
@@ -85,12 +103,21 @@ export function PickupItemsScreen() {
               </View>
               <View style={styles.quantityContainer}>
                 <Text style={styles.quantityLabel}>Collected:</Text>
-                <Input 
-                  style={styles.quantityInput}
-                  keyboardType="numeric"
-                  value={quantities[item.id]?.toString() || '0'}
-                  onChangeText={(text) => handleQuantityChange(item.id, text)}
-                />
+                {/* − / + buttons: the number box alone was too small to tap reliably. */}
+                <View style={styles.stepper}>
+                  <Pressable style={styles.stepButton} onPress={() => stepQuantity(item.id, -1)} accessibilityLabel="One less">
+                    <MaterialIcons name="remove" size={22} color={colors.textPrimary} />
+                  </Pressable>
+                  <Input
+                    style={styles.quantityInput}
+                    keyboardType="numeric"
+                    value={quantities[item.id]?.toString() || '0'}
+                    onChangeText={(text) => handleQuantityChange(item.id, text)}
+                  />
+                  <Pressable style={styles.stepButton} onPress={() => stepQuantity(item.id, 1)} accessibilityLabel="One more">
+                    <MaterialIcons name="add" size={22} color={colors.textPrimary} />
+                  </Pressable>
+                </View>
               </View>
             </View>
           ))
@@ -150,7 +177,8 @@ const useStyles = (colors: any) => StyleSheet.create({
     color: colors.textSecondary
   },
   quantityContainer: {
-    width: 80,
+    // Sized by the − / number / + row (a fixed 80 px pushed the + outside the card).
+    marginLeft: spacing.sm,
     alignItems: 'center',
     gap: spacing.xs
   },
@@ -160,7 +188,22 @@ const useStyles = (colors: any) => StyleSheet.create({
   },
   quantityInput: {
     textAlign: 'center',
-    height: 40,
+    height: 44,
+    minWidth: 56,
     paddingHorizontal: 0
+  },
+  stepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  stepButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
   }
 });

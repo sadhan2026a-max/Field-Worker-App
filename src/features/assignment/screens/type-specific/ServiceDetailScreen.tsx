@@ -137,7 +137,8 @@ export function ServiceDetailScreen() {
       <Stack.Screen options={{ headerShown: false }} />
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        // Android pans the window for the keyboard (app.json); 'height' here left a gap under the footer after the keyboard closed.
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 80}
       >
         <ScrollView
@@ -163,9 +164,11 @@ export function ServiceDetailScreen() {
             <Text style={styles.infoValue}>{assignment?.serviceDetail?.productRef || 'Not specified'}</Text>
           </View>
 
+          {/* Visible labels: placeholders vanish once typed, which left the filled form unlabelled. */}
+          <Text style={[styles.infoLabel, { marginTop: spacing.md, marginBottom: spacing.xs }]}>Diagnosis notes *</Text>
           <TextInput
-            style={[styles.textArea, { marginTop: spacing.md }]}
-            placeholder="Diagnosis Notes *"
+            style={styles.textArea}
+            placeholder="What is wrong?"
             placeholderTextColor={colors.textSecondary}
             value={diagnosisNotes}
             onChangeText={setDiagnosisNotes}
@@ -175,7 +178,8 @@ export function ServiceDetailScreen() {
           />
 
           <Text style={styles.sectionTitle}>2. Resolution</Text>
-          <TextInput style={styles.textArea} placeholder="Resolution Notes *" placeholderTextColor={colors.textSecondary} value={resolutionNotes} onChangeText={setResolutionNotes} multiline numberOfLines={3} textAlignVertical="top" />
+          <Text style={[styles.infoLabel, { marginTop: spacing.md, marginBottom: spacing.xs }]}>Resolution notes *</Text>
+          <TextInput style={styles.textArea} placeholder="What did you do?" placeholderTextColor={colors.textSecondary} value={resolutionNotes} onChangeText={setResolutionNotes} multiline numberOfLines={3} textAlignVertical="top" />
 
           <Text style={styles.sectionTitle}>3. Parts Used</Text>
           {parts.map((p, i) => (
@@ -190,10 +194,15 @@ export function ServiceDetailScreen() {
           ))}
 
           <View style={styles.addPartCard}>
-            <TextInput style={styles.input} placeholder="Part Name" placeholderTextColor={colors.textSecondary} value={newPartName} onChangeText={setNewPartName} />
+            <Text style={[styles.infoLabel, { marginTop: 0, marginBottom: spacing.xs }]}>Part name</Text>
+            <TextInput style={styles.input} placeholder="e.g. Compressor relay" placeholderTextColor={colors.textSecondary} value={newPartName} onChangeText={setNewPartName} />
             <View style={styles.row}>
-              <TextInput style={[styles.input, { flex: 1 }]} placeholder="Qty" placeholderTextColor={colors.textSecondary} keyboardType="numeric" value={newPartQty} onChangeText={setNewPartQty} />
-              <TextInput style={[styles.input, { flex: 1, marginLeft: spacing.sm }]} placeholder="Price" placeholderTextColor={colors.textSecondary} keyboardType="numeric" value={newPartPrice} onChangeText={setNewPartPrice} />
+              <Text style={[styles.infoLabel, { flex: 1, marginTop: spacing.sm, marginBottom: spacing.xs }]}>Quantity</Text>
+              <Text style={[styles.infoLabel, { flex: 1, marginTop: spacing.sm, marginBottom: spacing.xs, marginLeft: spacing.sm }]}>Unit price (₹)</Text>
+            </View>
+            <View style={styles.row}>
+              <TextInput style={[styles.input, { flex: 1 }]} placeholder="1" placeholderTextColor={colors.textSecondary} keyboardType="numeric" value={newPartQty} onChangeText={setNewPartQty} />
+              <TextInput style={[styles.input, { flex: 1, marginLeft: spacing.sm }]} placeholder="0" placeholderTextColor={colors.textSecondary} keyboardType="numeric" value={newPartPrice} onChangeText={setNewPartPrice} />
             </View>
             <Button label="Add Part" variant="outline" onPress={addPart} style={{ marginTop: spacing.sm }} />
           </View>
@@ -205,7 +214,7 @@ export function ServiceDetailScreen() {
       </KeyboardAvoidingView>
 
       <ScreenFooter style={{ position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 10 }}>
-        <Button label="Continue to Photos" onPress={handleContinue} loading={isSubmitting} disabled={!isFormValid || isSubmitting} />
+        <Button label="Continue to Proof" onPress={handleContinue} loading={isSubmitting} disabled={!isFormValid || isSubmitting} />
       </ScreenFooter>
     </SafeAreaView>
   );

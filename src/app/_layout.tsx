@@ -53,8 +53,10 @@ class RootErrorBoundary extends Component<{ children: React.ReactNode }, ErrorBo
   }
 
   private restart = () => {
-    // Re-mount the app below this boundary (navigation state starts fresh).
+    // Re-mount the app below this boundary and go to the home tab, so a crash on the
+    // current screen does not happen again straight away.
     this.setState({ hasError: false, error: null });
+    try { router.replace('/(tabs)'); } catch { /* router not ready yet */ }
   };
 
   render() {
@@ -66,7 +68,7 @@ class RootErrorBoundary extends Component<{ children: React.ReactNode }, ErrorBo
             The app hit a problem on this screen. Your saved work is kept. Tap below to continue.
           </Text>
           <Text style={errStyles.button} onPress={this.restart} accessibilityRole="button">
-            Restart app
+            Try again
           </Text>
           {__DEV__ && (
             <ScrollView style={errStyles.scroll}>
@@ -113,7 +115,8 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
 
   const triggerOrderFeedback = useCallback(
     (kind: 'new' | 'cancel', title: string, body: string, data: Record<string, any> = {}) => {
-      const dedupKey = `${kind}_${data?.orderNumber || data?.orderId || title}`;
+      // Keyed by order id first: a push may arrive without the order number SignalR later sends.
+      const dedupKey = `${kind}_${data?.orderId || data?.orderNumber || title}`;
       if (!claimAlertKey(dedupKey)) return;
 
       if (kind === 'cancel') {
@@ -524,6 +527,13 @@ function AppBootstrap({ children }: { children: React.ReactNode }) {
       router.push({ pathname: '/assignment/[id]', params: { id: orderId } });
     }
   }, [driver, isLoading, segments, tapVersion]);
+
+  // A notification tap queued for one driver must not open after a sign-out (maybe for another driver).
+  const previousDriverIdRef = useRef<string | undefined>(driver?.id);
+  useEffect(() => {
+    if (previousDriverIdRef.current && !driver?.id) pendingTapOrderIdRef.current = null;
+    previousDriverIdRef.current = driver?.id;
+  }, [driver?.id]);
 
   // FCM can rotate this phone's push token; register the new one so offers keep arriving.
   useEffect(() => {

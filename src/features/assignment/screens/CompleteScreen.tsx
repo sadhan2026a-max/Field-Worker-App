@@ -9,6 +9,7 @@ import { ScreenLoader } from '@/components/ui/ScreenLoader';
 import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { spacing, typography, colors, useTheme } from '@/core/theme';
 
+import { orderTypeLabel } from '@/features/assignment/constants/orderTypeLabels';
 import { useAssignment } from '@/hooks/useAssignments';
 
 export function CompleteScreen() {
@@ -52,18 +53,7 @@ export function CompleteScreen() {
       })
     : '—';
 
-  const getTypeTitle = () => {
-    switch (assignment.type) {
-      case 'delivery': return 'Delivery';
-      case 'pickup': return 'Pickup';
-      case 'return': return 'Return';
-      case 'inspection': return 'Inspection';
-      case 'installation': return 'Installation';
-      case 'sales_visit': return 'Sales Visit';
-      case 'service_visit': return 'Service Visit';
-      default: return 'Job';
-    }
-  };
+  const getTypeTitle = () => orderTypeLabel(assignment.type);
 
   return (
     <View style={styles.container}>
@@ -88,14 +78,15 @@ export function CompleteScreen() {
       </View>
       <Text style={styles.title}>{getTypeTitle()} Completed Successfully</Text>
 
-      {(['delivery', 'pickup', 'return'].includes(assignment.type) || (assignment.codAmount ?? 0) > 0) && (
+      {/* Only when cash was due or taken: "COD Collected ₹0" means nothing on a prepaid or visit job. */}
+      {((assignment.receivedAmount ?? 0) > 0 || (assignment.codAmount ?? 0) > 0) && (
         <View style={styles.summary}>
-          <Text style={styles.summaryLabel}>COD Collected</Text>
+          <Text style={styles.summaryLabel}>Amount collected</Text>
           <Text style={styles.summaryValue}>₹{((assignment.receivedAmount ?? assignment.codAmount) ?? 0).toLocaleString()}</Text>
         </View>
       )}
       <View style={styles.summary}>
-        <Text style={styles.summaryLabel}>{getTypeTitle() === 'Job' ? 'Completed On' : `${getTypeTitle()} On`}</Text>
+        <Text style={styles.summaryLabel}>Completed On</Text>
         <Text style={styles.summaryValue}>{completedOn}</Text>
       </View>
 

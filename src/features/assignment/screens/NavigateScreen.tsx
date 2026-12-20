@@ -56,7 +56,7 @@ export function NavigateScreen() {
   return (
     <View style={styles.container}>
       <AppStatusBar />
-      <Stack.Screen options={{ headerShown: true, title: `Deliver Order ${assignment.code}` }} />
+      <Stack.Screen options={{ headerShown: true, title: `Navigate · ${assignment.code}` }} />
       <View style={styles.mapContainer}>
         <RouteMapPreview origin={currentLocation} destination={destination} />
       </View>

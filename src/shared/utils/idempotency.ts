@@ -10,3 +10,14 @@ export function newIdempotencyKey(): string {
   const random = () => Math.random().toString(16).slice(2, 10);
   return `${Date.now().toString(16)}-${random()}-${random()}-${random()}`;
 }
+
+/** A kept key and the exact request it was made for. */
+export type KeptKey = { key: string; payload: string } | null;
+
+/**
+ * The key for this request: the kept one only if the request is exactly the same (a retry after a
+ * lost response), otherwise a new one (different details are a different operation).
+ */
+export function keyForPayload(kept: KeptKey, payload: string): { key: string; payload: string } {
+  return kept && kept.payload === payload ? kept : { key: newIdempotencyKey(), payload };
+}

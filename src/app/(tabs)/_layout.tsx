@@ -103,6 +103,8 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="map"
         options={{
+          // Hidden until the live map is built (the screen is only a "coming soon" placeholder).
+          href: null,
           title: 'Map',
           tabBarIcon: ({ focused }) => (
             <TabBarIcon art="map" focused={focused} />

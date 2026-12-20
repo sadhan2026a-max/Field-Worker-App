@@ -18,7 +18,7 @@ import { useAppDispatch } from '@/store/hooks';
 import { safeRouter } from '@/shared/utils/navigation';
 import { addOrderNote } from '@/features/assignment/api/assignmentService';
 import { toApiError } from '@/shared/utils/apiError';
-import { newIdempotencyKey } from '@/shared/utils/idempotency';
+import { keyForPayload, KeptKey } from '@/shared/utils/idempotency';
 
 /**
  * Reads the amount the driver typed. Allows "1,500" and "1500.50"; returns null for anything
@@ -48,7 +48,8 @@ export function PaymentScreen() {
   const [referenceNumber, setReferenceNumber] = useState('');
   const [notes, setNotes] = useState('');
   // One key per payment submit, reused on retry so a lost response can't record the payment twice.
-  const paymentKeyRef = useRef<string | null>(null);
+  // Reused only for the exact same mode, amount and reference.
+  const paymentKeyRef = useRef<KeptKey>(null);
 
   if (isLoading || !assignment) {
     return <ScreenLoader />;
@@ -62,13 +63,14 @@ export function PaymentScreen() {
   const submitPayment = async () => {
     if (confirmPayment.isPending) return;
     try {
-      if (!paymentKeyRef.current) paymentKeyRef.current = newIdempotencyKey();
+      const reference = paymentMode !== 'cash' ? referenceNumber.trim() : undefined;
+      paymentKeyRef.current = keyForPayload(paymentKeyRef.current, JSON.stringify([assignment.id, paymentMode, numericAmount, reference ?? '']));
       await confirmPayment.mutateAsync({
         id: assignment.id,
         paymentMode,
         receivedAmount: numericAmount,
-        referenceNumber: paymentMode !== 'cash' ? referenceNumber.trim() : undefined,
-        idempotencyKey: paymentKeyRef.current,
+        referenceNumber: reference,
+        idempotencyKey: paymentKeyRef.current.key,
       });
       paymentKeyRef.current = null;
     } catch (error) {
@@ -92,7 +94,8 @@ export function PaymentScreen() {
   };
 
   const onConfirmPayment = () => {
-    if (parsedAmount === null || parsedAmount <= 0) {
+    // 0 is valid only when nothing is due (prepaid order).
+    if (parsedAmount === null || (parsedAmount <= 0 && assignment.codAmount > 0)) {
       Toast.show({ type: 'error', text1: 'Check the amount', text2: 'Enter the amount collected, e.g. 1500 or 1500.50.' });
       return;
     }
@@ -122,7 +125,7 @@ export function PaymentScreen() {
         <Text style={styles.sectionTitle}>Payment Collection</Text>
 
         <Card style={styles.codCard}>
-          <Text style={styles.label}>Expected COD Amount</Text>
+          <Text style={styles.label}>Amount due</Text>
           <Text style={styles.codAmount}>₹{(assignment.codAmount ?? 0).toLocaleString()}</Text>
         </Card>
 
