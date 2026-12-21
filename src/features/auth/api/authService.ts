@@ -100,6 +100,15 @@ export async function removeDeviceToken(token: string): Promise<void> {
   }
 }
 
+// Deletes the field agent's own account (DELETE /api/v1/drivers/me, Google Play requirement).
+// The server ends every session and removes the push tokens, so on success the stored login and
+// push token are just dropped here; the caller then runs the normal logout to clear the rest.
+export async function deleteAccount(pin: string): Promise<void> {
+  await api.delete('/api/v1/drivers/me', { data: { pin } });
+  await AsyncStorage.removeItem(PUSH_TOKEN_KEY);
+  await SecureTokenStorage.multiRemove(['riderToken', 'riderRefreshToken']);
+}
+
 export async function setPin(currentPassword: string, pin: string): Promise<void> {
   await api.patch('/api/v1/drivers/me/pin', { currentPassword, pin });
 }

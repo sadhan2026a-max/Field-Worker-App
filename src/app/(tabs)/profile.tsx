@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, RefreshControl, Alert, Pressable, Modal } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, RefreshControl, Alert, Pressable, Modal, KeyboardAvoidingView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppStatusBar } from '@/shared/components/ui/AppStatusBar';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -14,6 +14,9 @@ import { selectWorkspaceSummary, fetchWorkspaceSummary, selectAssignments } from
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { useIsFocused } from '@react-navigation/native';
 import { router } from 'expo-router';
+import { Input } from '@/shared/components/ui/Input';
+import { deleteAccount } from '@/features/auth/api/authService';
+import { toApiError } from '@/shared/utils/apiError';
 
 export default function ProfileScreen() {
   const dispatch = useAppDispatch();
@@ -26,6 +29,38 @@ export default function ProfileScreen() {
   const [refreshing, setRefreshing] = React.useState(false);
   const [showThemeModal, setShowThemeModal] = React.useState(false);
   const [showLogoutModal, setShowLogoutModal] = React.useState(false);
+  const [showDeleteModal, setShowDeleteModal] = React.useState(false);
+  const [deletePin, setDeletePin] = React.useState('');
+  const [deleteError, setDeleteError] = React.useState<string | undefined>();
+  const [deleting, setDeleting] = React.useState(false);
+
+  const closeDeleteModal = () => {
+    if (deleting) return;
+    setShowDeleteModal(false);
+    setDeletePin('');
+    setDeleteError(undefined);
+  };
+
+  // Google Play requires in-app account deletion. The server refuses while a job is in progress
+  // and explains why; that message is shown as is.
+  const confirmDelete = async () => {
+    if (!deletePin.trim()) {
+      setDeleteError('Enter your PIN.');
+      return;
+    }
+    setDeleting(true);
+    setDeleteError(undefined);
+    try {
+      await deleteAccount(deletePin.trim());
+      setShowDeleteModal(false);
+      Alert.alert('Account deleted', 'Your account has been deleted. You have been signed out.');
+      dispatch(logoutThunk());
+    } catch (e) {
+      setDeleteError(toApiError(e, 'Could not delete your account. Please try again.').message);
+    } finally {
+      setDeleting(false);
+    }
+  };
   const isFocused = useIsFocused();
 
   const logout = () => {
@@ -199,6 +234,19 @@ export default function ProfileScreen() {
             </View>
             <MaterialIcons name="chevron-right" size={24} color={colors.textSecondary} />
           </Pressable>
+
+          <View style={styles.settingsDivider} />
+
+          <Pressable style={styles.settingsItem} onPress={() => setShowDeleteModal(true)} android_ripple={{ color: palette.red + '20' }}>
+            <View style={[styles.settingsIconWrapper, { backgroundColor: palette.red + '15' }]}>
+              <MaterialIcons name="delete-forever" size={20} color={palette.red} />
+            </View>
+            <View style={styles.settingsItemContent}>
+              <Text style={[styles.settingsItemTitle, { color: palette.red }]}>Delete account</Text>
+              <Text style={styles.settingsItemSubtitle}>Remove your account and personal data</Text>
+            </View>
+            <MaterialIcons name="chevron-right" size={24} color={colors.textSecondary} />
+          </Pressable>
         </Card>
 
         <Text style={styles.versionText}>Version 1.0.0</Text>
@@ -282,6 +330,55 @@ export default function ProfileScreen() {
             </View>
           </View>
         </Pressable>
+      </Modal>
+
+      <Modal visible={showDeleteModal} transparent animationType="fade" statusBarTranslucent onRequestClose={closeDeleteModal}>
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <Pressable style={styles.modalOverlay} onPress={closeDeleteModal}>
+            <Pressable style={[styles.themeModalContent, { backgroundColor: colors.surface }]} onPress={() => {}}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+                <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: palette.red + '15', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
+                  <MaterialIcons name="delete-forever" size={22} color={palette.red} />
+                </View>
+                <Text style={[styles.themeModalTitle, { marginBottom: 0, fontWeight: 'bold', fontSize: 18 }]}>Delete account</Text>
+              </View>
+              <Text style={{ ...typography.body, color: colors.textSecondary, lineHeight: 22, marginBottom: 8 }}>
+                Your name, phone number, PIN, vehicle details, location history and documents will be deleted. This cannot be undone.
+              </Text>
+              <Text style={{ ...typography.caption, color: colors.textSecondary, lineHeight: 18, marginBottom: 16 }}>
+                The business keeps its records of jobs and cash, without your name.
+              </Text>
+              <Input
+                label="Enter your PIN to confirm"
+                value={deletePin}
+                onChangeText={(t) => { setDeletePin(t.replace(/\D/g, '')); setDeleteError(undefined); }}
+                keyboardType="number-pad"
+                secureTextEntry
+                maxLength={6}
+                error={deleteError}
+                editable={!deleting}
+              />
+              <View style={{ flexDirection: 'row', gap: 12, marginTop: 16 }}>
+                <Button
+                  label="Cancel"
+                  variant="outline"
+                  onPress={closeDeleteModal}
+                  disabled={deleting}
+                  style={{ flex: 1, borderColor: colors.border, borderWidth: 1 }}
+                  textStyle={{ color: colors.textPrimary }}
+                />
+                <Button
+                  label="Delete"
+                  onPress={confirmDelete}
+                  loading={deleting}
+                  disabled={deleting}
+                  style={{ flex: 1, backgroundColor: palette.red, borderColor: palette.red }}
+                  textStyle={{ color: '#FFFFFF' }}
+                />
+              </View>
+            </Pressable>
+          </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
