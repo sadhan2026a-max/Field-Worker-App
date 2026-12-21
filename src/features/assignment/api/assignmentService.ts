@@ -1008,18 +1008,21 @@ export async function acceptOrderByQrToken(token: string): Promise<QrAcceptRespo
  * quantity differs from the order is written as one order note that staff can see.
  * Returns false when nothing changed (no request is sent).
  */
+/**
+ * Persist driver-confirmed pickup item quantities via PUT /api/v1/orders/{id}/pickup-items.
+ * Returns the updated Assignment when changed, or null when nothing changed.
+ */
 export async function recordPickupQuantities(
   id: string,
-  lines: { description: string; ordered: number; pickedUp: number }[],
-): Promise<boolean> {
+  lines: { id: string; description: string; ordered: number; pickedUp: number }[],
+): Promise<Assignment | null> {
   const changed = lines.filter((l) => l.pickedUp !== l.ordered);
-  if (changed.length === 0) return false;
-  const text =
-    'Pickup quantities differ from the order:\n' +
-    changed.map((l) => `- ${l.description}: picked up ${l.pickedUp} (ordered ${l.ordered})`).join('\n');
-  logger.info('assignment', 'Recording pickup quantities', { id, changed: changed.length });
-  await api.post(`/api/v1/orders/${id}/notes`, { text });
-  return true;
+  if (changed.length === 0) return null;
+  logger.info('assignment', 'Updating pickup item quantities', { id, changed: changed.length });
+  const response = await api.put<OrderDto>(`/api/v1/orders/${id}/pickup-items`, {
+    items: lines.map((l) => ({ id: l.id, quantity: l.pickedUp })),
+  });
+  return response.data?.id ? mapOrderDtoToAssignment(response.data) : fetchOrderAsAssignment(id);
 }
 
 export async function verifyOrderOtp(id: string, otp: string): Promise<Assignment> {
