@@ -358,7 +358,7 @@ export function WorkspaceScreen() {
       >
         {/* App Bar (Preserved as requested) */}
         <DashboardHeader
-          driverName={driver?.name || 'Field Partner'}
+          driverName={driver?.name || 'Field agent'}
           isAvailable={isAvailable}
           isTogglingAvailability={isTogglingAvailability}
           tenant={tenant}

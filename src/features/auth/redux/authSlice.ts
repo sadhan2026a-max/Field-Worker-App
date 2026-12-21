@@ -194,7 +194,7 @@ export const toggleAvailability = createAsyncThunk<
   { state: { auth: AuthState }, rejectValue: string }
 >('auth/toggleAvailability', async (_, { getState, rejectWithValue }) => {
   const driver = getState().auth.driver;
-  if (!driver) return rejectWithValue('Driver not found');
+  if (!driver) return rejectWithValue('Field agent not found');
 
   const newStatus = driver.status === 'Available' ? 'Offline' : 'Available';
   try {

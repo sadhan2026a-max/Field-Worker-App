@@ -456,7 +456,7 @@ export function AssignmentDetailScreen() {
             <View style={styles.warningBanner}>
               <MaterialIcons name="error-outline" size={20} color={colors.danger} />
               <Text style={styles.warningText}>
-                This order is currently assigned to {assignment.assignedDriverName || 'another driver'}.
+                This order is currently assigned to {assignment.assignedDriverName || 'another field agent'}.
               </Text>
             </View>
           )}

@@ -9,10 +9,8 @@ import { Input } from '@/components/ui/Input';
 import { spacing, typography, radius, useTheme } from '@/core/theme';
 
 import { useAssignment } from '@/features/assignment/hooks/useAssignments';
-import { recordPickupQuantities } from '@/features/assignment/api/assignmentService';
+import { savePickupQuantities } from '@/features/assignment/api/assignmentService';
 
-// Last quantities sent per order, so going back and pressing Continue again adds no second note.
-const lastSentQuantities = new Map<string, string>();
 // Quantities the driver entered per order, so leaving and coming back keeps them.
 const enteredQuantities = new Map<string, Record<string, number>>();
 import { toApiError } from '@/shared/utils/apiError';
@@ -44,34 +42,35 @@ export function PickupItemsScreen() {
     if (Object.keys(quantities).length) enteredQuantities.set(id as string, quantities);
   }, [quantities, id]);
 
+  // The server accepts only counts from 0 up to the ordered quantity, so keep entries in that range.
+  const maxFor = (itemId: string) => assignment?.items?.find(i => i.id === itemId)?.quantity ?? 0;
+  const clamp = (itemId: string, value: number) => Math.min(maxFor(itemId), Math.max(0, value));
+
   const stepQuantity = (itemId: string, delta: number) => {
-    setQuantities(prev => ({ ...prev, [itemId]: Math.max(0, (prev[itemId] ?? 0) + delta) }));
+    setQuantities(prev => ({ ...prev, [itemId]: clamp(itemId, (prev[itemId] ?? 0) + delta) }));
   };
 
   const handleQuantityChange = (itemId: string, text: string) => {
     const val = parseInt(text, 10);
     setQuantities(prev => ({
       ...prev,
-      [itemId]: isNaN(val) ? 0 : val
+      [itemId]: clamp(itemId, isNaN(val) ? 0 : val)
     }));
   };
 
-  // Collected quantities that differ from the order are saved as an order note for staff
-  // (drivers can't edit order items). Unchanged quantities send nothing.
+  // Collected quantities that differ from the order are saved on the order's items
+  // (PUT /orders/{id}/pickup-items); the server keeps the change in the order history.
+  // Unchanged quantities send nothing.
   const handleContinue = async () => {
     if (isPending) return;
     setIsPending(true);
     try {
       const lines = (assignment?.items ?? []).map((item) => ({
-        description: item.description,
+        id: item.id,
         ordered: item.quantity,
         pickedUp: quantities[item.id] ?? item.quantity,
       }));
-      const signature = JSON.stringify(lines);
-      if (lastSentQuantities.get(id as string) !== signature) {
-        await recordPickupQuantities(id as string, lines);
-        lastSentQuantities.set(id as string, signature);
-      }
+      await savePickupQuantities(id as string, lines);
       router.replace(`/assignment/${id}/proof`);
     } catch (e: any) {
       Toast.show({ type: 'error', text1: 'Quantities not saved', text2: toApiError(e).message });

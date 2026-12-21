@@ -92,7 +92,7 @@ export default function ProfileScreen() {
                   <MaterialIcons name="badge" size={20} color={colors.textSecondary} />
                 </View>
                 <View style={styles.detailContent}>
-                  <Text style={styles.detailLabel}>Driver ID</Text>
+                  <Text style={styles.detailLabel}>Field agent ID</Text>
                   <View style={styles.badgeContainer}>
                     <View style={styles.badge}>
                       <Text style={styles.badgeText}>{driver.id.split('-')[0].toUpperCase()}</Text>

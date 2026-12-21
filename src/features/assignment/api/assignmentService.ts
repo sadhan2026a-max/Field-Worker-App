@@ -540,7 +540,7 @@ export async function getAssignments(status?: Assignment['status'] | string): Pr
       customer: {
         name: (isForbidden && mappedStatus === 'cancelled') ? 'N/A' : 'Customer',
         phone: 'N/A',
-        address: (isForbidden && mappedStatus === 'cancelled') ? 'Order reassigned to another driver' : 'order details available after acceptance',
+        address: (isForbidden && mappedStatus === 'cancelled') ? 'Order reassigned to another field agent' : 'order details available after acceptance',
         location: { latitude: 0, longitude: 0 }
       },
       distanceKm: 0,
@@ -1008,17 +1008,19 @@ export async function acceptOrderByQrToken(token: string): Promise<QrAcceptRespo
  * quantity differs from the order is written as one order note that staff can see.
  * Returns false when nothing changed (no request is sent).
  */
-export async function recordPickupQuantities(
+// Saves the quantity the field agent actually collected for each item of a Pickup job
+// (PUT /orders/{id}/pickup-items). Only lines that differ from the order are sent; the server
+// accepts lower counts only and records each change in the order history.
+export async function savePickupQuantities(
   id: string,
-  lines: { description: string; ordered: number; pickedUp: number }[],
+  lines: { id: string; ordered: number; pickedUp: number }[],
 ): Promise<boolean> {
   const changed = lines.filter((l) => l.pickedUp !== l.ordered);
   if (changed.length === 0) return false;
-  const text =
-    'Pickup quantities differ from the order:\n' +
-    changed.map((l) => `- ${l.description}: picked up ${l.pickedUp} (ordered ${l.ordered})`).join('\n');
-  logger.info('assignment', 'Recording pickup quantities', { id, changed: changed.length });
-  await api.post(`/api/v1/orders/${id}/notes`, { text });
+  logger.info('assignment', 'Saving pickup quantities', { id, changed: changed.length });
+  await api.put(`/api/v1/orders/${id}/pickup-items`, {
+    items: changed.map((l) => ({ id: l.id, quantity: l.pickedUp })),
+  });
   return true;
 }
 
@@ -1039,7 +1041,7 @@ export async function releaseAssignment(id: string, reason?: string): Promise<As
   } catch (error: any) {
     const status = error.response?.status;
     const errorMsg = String(error.response?.data?.error || error.response?.data?.message || error.message || '');
-    if (status === 403 && (errorMsg.includes('not assigned') || errorMsg.includes('calling driver'))) {
+    if (status === 403 && (errorMsg.includes('not assigned') || errorMsg.includes('calling driver') || errorMsg.includes('calling field agent'))) {
       logger.info('assignment', 'Order already not assigned to calling driver, treating as released', { id });
       return { id, status: 'cancelled' } as any;
     }
