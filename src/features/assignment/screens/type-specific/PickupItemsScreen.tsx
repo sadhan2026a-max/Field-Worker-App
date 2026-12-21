@@ -23,7 +23,7 @@ export function PickupItemsScreen() {
   const { colors } = useTheme();
   const styles = React.useMemo(() => useStyles(colors), [colors]);
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { data: assignment } = useAssignment(id as string);
+  const { data: assignment, refetch } = useAssignment(id as string);
   const [isPending, setIsPending] = useState(false);
 
   // Store edited quantities keyed by item ID
@@ -56,21 +56,25 @@ export function PickupItemsScreen() {
     }));
   };
 
-  // Collected quantities that differ from the order are saved as an order note for staff
-  // (drivers can't edit order items). Unchanged quantities send nothing.
+  // Collected quantities that differ from the order are saved via PUT /api/v1/orders/{id}/pickup-items.
+  // Unchanged quantities send nothing.
   const handleContinue = async () => {
     if (isPending) return;
     setIsPending(true);
     try {
       const lines = (assignment?.items ?? []).map((item) => ({
+        id: item.id,
         description: item.description,
         ordered: item.quantity,
         pickedUp: quantities[item.id] ?? item.quantity,
       }));
       const signature = JSON.stringify(lines);
       if (lastSentQuantities.get(id as string) !== signature) {
-        await recordPickupQuantities(id as string, lines);
+        const updated = await recordPickupQuantities(id as string, lines);
         lastSentQuantities.set(id as string, signature);
+        if (updated) {
+          await refetch();
+        }
       }
       router.replace(`/assignment/${id}/proof`);
     } catch (e: any) {
